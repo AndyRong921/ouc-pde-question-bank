@@ -1,0 +1,426 @@
+/* ==========================================================================
+   Exact 2023秋季学期数学物理方程期末考试A — A4 Sheet & Print-to-PDF Styles
+   ========================================================================== */
+
+:root {
+  --exam-serif: "Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
+  --exam-hei: "Heiti SC", "STHeiti", "SimHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  --exam-kai: "Kaiti SC", "STKaiti", "KaiTi", "FangSong", serif;
+  --exam-blue: #0047AB;
+}
+
+/* Offscreen measurement container matching true physical A4 dimensions */
+.a4-measure-stage {
+  position: fixed;
+  left: -99999px;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: -1;
+}
+
+/* Single physical A4 portrait sheet (210mm x 297mm) */
+.a4-sheet {
+  position: relative;
+  width: 210mm;
+  height: 297mm;
+  background: #ffffff;
+  color: #111111;
+  font-family: var(--exam-serif);
+  font-size: 10.5pt;
+  line-height: 1.62;
+  box-sizing: border-box;
+  overflow: hidden;
+  box-shadow: 0 8px 30px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08);
+  margin: 0 auto 24px auto;
+  text-align: left;
+  -webkit-font-smoothing: antialiased;
+}
+
+.a4-sheet .katex {
+  font-size: 1.04em;
+}
+
+.a4-sheet .math-display {
+  margin: 5pt 0;
+  text-align: center;
+  overflow-x: visible;
+}
+
+/* Printable content box inside A4 margins matching 2023A (left 32mm, right 20mm, top 18mm, bottom 22mm) */
+.exam-content-area {
+  position: absolute;
+  top: 17mm;
+  bottom: 22mm;
+  left: 32mm;
+  right: 20mm;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+/* Page 1 left student strip + dashed binding line (装 订 线) */
+.exam-binding-area {
+  position: absolute;
+  top: 14mm;
+  bottom: 16mm;
+  left: 6mm;
+  width: 18mm;
+  pointer-events: none;
+}
+
+.exam-student-strip {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 256mm;
+  transform: translate(-122mm, -50%) rotate(-90deg);
+  transform-origin: center center;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--exam-hei);
+  font-size: 9.5pt;
+  font-weight: 600;
+  color: #111111;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+}
+
+.exam-student-strip span {
+  display: inline-flex;
+  align-items: baseline;
+}
+
+.strip-line {
+  display: inline-block;
+  border-bottom: 0.8pt solid #111111;
+  height: 1em;
+  margin-left: 1pt;
+}
+.strip-line.w-xs { width: 14mm; }
+.strip-line.w-sm { width: 20mm; }
+.strip-line.w-md { width: 24mm; }
+.strip-line.w-lg { width: 28mm; }
+
+.exam-binding-line {
+  position: absolute;
+  right: 1.5mm;
+  top: 2mm;
+  bottom: 2mm;
+  width: 14pt;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.bind-dash {
+  flex: 1;
+  width: 0;
+  border-left: 1pt dashed #111111;
+}
+
+.bind-char {
+  font-family: var(--exam-serif);
+  font-size: 10pt;
+  line-height: 1.3;
+  padding: 4pt 0;
+  color: #111111;
+  background: #ffffff;
+}
+
+/* Header block on Page 1 */
+.exam-header-block {
+  text-align: center;
+  margin-bottom: 7pt;
+}
+
+.exam-main-title {
+  font-family: var(--exam-hei);
+  font-size: 16pt;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: #000000;
+  margin-bottom: 7pt;
+  line-height: 1.3;
+}
+
+.exam-answer-subtitle {
+  font-family: var(--exam-hei);
+  font-size: 12.5pt;
+  font-weight: 700;
+  color: var(--exam-blue) !important;
+  margin-top: -3pt;
+  margin-bottom: 7pt;
+  letter-spacing: 2px;
+}
+
+.exam-meta-row {
+  font-family: var(--exam-hei);
+  font-size: 10.5pt;
+  font-weight: 600;
+  color: #000000;
+  margin-bottom: 5pt;
+  line-height: 1.5;
+}
+
+.exam-meta-gap {
+  display: inline-block;
+  width: 1.1em;
+}
+
+.exam-u {
+  display: inline-block;
+  border-bottom: 0.9pt solid #000000;
+  padding: 0 5pt;
+  text-align: center;
+  line-height: 1.25;
+}
+.exam-u-year { min-width: 34pt; font-weight: 700; }
+.exam-u-sem  { min-width: 18pt; }
+.exam-u-subj { min-width: 78pt; }
+.exam-u-col  { min-width: 62pt; }
+.exam-u-type { min-width: 54pt; }
+.exam-u-auth { min-width: 56pt; }
+.exam-u-rev  { min-width: 68pt; }
+.exam-u-pg   { min-width: 16pt; padding: 0 3pt; }
+.exam-u-st   { min-width: 18pt; padding: 0 3pt; }
+
+.exam-notice-row {
+  font-family: var(--exam-kai);
+  font-size: 10pt;
+  color: #111111;
+  margin: 5pt 0 7pt 0;
+  line-height: 1.5;
+}
+
+.exam-notice-label {
+  font-family: var(--exam-hei);
+  font-weight: 700;
+}
+
+/* 2023A 9-column scoring table (一 ~ 八 + 总分) */
+.exam-score-table {
+  width: 96%;
+  margin: 0 auto 4pt auto;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-family: var(--exam-serif);
+  font-size: 10.5pt;
+}
+
+.exam-score-table th,
+.exam-score-table td {
+  border: 0.75pt solid #111111;
+  text-align: center;
+  vertical-align: middle;
+  font-weight: 400;
+  padding: 0;
+}
+
+.exam-score-table tr:first-child th {
+  height: 22pt;
+}
+
+.exam-score-table tr:last-child td {
+  height: 26pt;
+}
+
+.exam-score-table .col-label {
+  width: 13.5%;
+}
+
+.exam-score-table .col-total {
+  width: 12.5%;
+}
+
+/* Section Headings (一、简答题...) */
+.exam-sec-heading {
+  font-family: var(--exam-hei);
+  font-size: 11.5pt;
+  font-weight: 700;
+  color: #000000;
+  margin-top: 8pt;
+  margin-bottom: 4pt;
+  line-height: 1.45;
+}
+
+/* Individual question items */
+.exam-q-item {
+  display: flex;
+  align-items: baseline;
+  gap: 3pt;
+  font-family: var(--exam-serif);
+  font-size: 10.5pt;
+  color: #111111;
+  line-height: 1.65;
+}
+
+.exam-q-compact {
+  margin-bottom: 4pt;
+}
+
+.exam-q-spacious {
+  margin-bottom: 10pt;
+}
+
+.exam-q-with-answer {
+  margin-bottom: 3pt;
+}
+
+.exam-q-num {
+  flex-shrink: 0;
+  font-weight: 600;
+  min-width: 15pt;
+}
+
+.exam-q-body {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+/* Blue reference answers in Answer PDF */
+.exam-ans-block {
+  color: var(--exam-blue) !important;
+  font-family: var(--exam-serif);
+  font-size: 10.2pt;
+  line-height: 1.65;
+  padding-left: 14pt;
+  margin-bottom: 8pt;
+  word-break: break-word;
+}
+
+.exam-ans-block.exam-ans-cont {
+  margin-top: -4pt;
+}
+
+.exam-ans-block .katex,
+.exam-ans-block .katex * {
+  color: var(--exam-blue) !important;
+  border-color: var(--exam-blue) !important;
+}
+
+.exam-ans-prefix {
+  font-family: var(--exam-hei);
+  font-weight: 700;
+  color: var(--exam-blue) !important;
+  margin-right: 2pt;
+}
+
+.exam-ans-note {
+  margin-top: 3pt;
+  font-size: 9.2pt;
+  font-style: italic;
+  color: #1e40af !important;
+  opacity: 0.9;
+}
+
+/* Page Footer matching 2023A: +-------------数学物理方程------- 第 1 页 共 2 页 + */
+.exam-page-footer {
+  position: absolute;
+  left: 32mm;
+  right: 20mm;
+  bottom: 10mm;
+  height: 16pt;
+  display: flex;
+  align-items: center;
+  font-family: var(--exam-serif);
+  font-size: 9.5pt;
+  color: #111111;
+  white-space: nowrap;
+}
+
+.footer-plus {
+  font-family: "Times New Roman", serif;
+  font-size: 11pt;
+  margin-right: 2pt;
+}
+
+.footer-plus-right {
+  margin-right: 0;
+  margin-left: 10pt;
+}
+
+.footer-dashes-long {
+  flex: 1;
+  border-bottom: 0.9pt dashed #111111;
+  height: 0;
+  margin: 0 3pt;
+}
+
+.footer-subject {
+  padding: 0 3pt;
+}
+
+.footer-dashes-short {
+  width: 24pt;
+  border-bottom: 0.9pt dashed #111111;
+  height: 0;
+  margin: 0 5pt 0 3pt;
+}
+
+.footer-pages {
+  letter-spacing: 0.5pt;
+}
+
+/* Print container hidden during normal screen browsing */
+#print-mount {
+  display: none;
+}
+
+/* ==========================================================================
+   Exact A4 Vector Print-to-PDF Media Rules
+   ========================================================================== */
+@page {
+  size: A4 portrait;
+  margin: 0;
+}
+
+@media print {
+  html, body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    width: 210mm !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    color-adjust: exact !important;
+  }
+
+  #app-shell,
+  .modal-backdrop,
+  .toast-container,
+  .a4-measure-stage {
+    display: none !important;
+  }
+
+  #print-mount {
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  #print-mount .a4-sheet {
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    width: 210mm !important;
+    height: 297mm !important;
+    page-break-after: always;
+    break-after: page;
+  }
+
+  #print-mount .a4-sheet:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
+  #print-mount .exam-ans-block,
+  #print-mount .exam-ans-block .katex,
+  #print-mount .exam-ans-block .katex * {
+    color: #0047AB !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}
