@@ -3,16 +3,27 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#0c2340">
+  <meta name="theme-color" content="#0c2340" id="meta-theme-color">
   <title>数学物理方程 · 历年真题库与智能组卷系统（中国海洋大学）</title>
+  <script>
+    // Apply saved Dark Mode immediately before first paint to prevent white flash
+    (function(){
+      try {
+        if (localStorage.getItem('ouc_pde_theme') === 'dark') {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      } catch(e) {}
+    })();
+  </script>
   <!-- Local vendored KaTeX (falls back to jsDelivr CDN automatically if needed) -->
   <link rel="stylesheet" href="./assets/katex/katex.min.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css';">
-  <link rel="stylesheet" href="./css/style.css?v=2024a">
-  <link rel="stylesheet" href="./css/exam-print.css?v=2024a">
+  <link rel="stylesheet" href="./css/style.css?v=20261227b">
+  <link rel="stylesheet" href="./css/exam-print.css?v=20261227b">
 </head>
 <body>
   <!-- ================= OUC (@stu.ouc.edu.cn) AUTHENTICATION PORTAL ================= -->
   <section id="auth-screen" class="auth-screen">
+    <button type="button" class="auth-theme-fab" data-toggle-theme title="切换深色护眼模式 / 浅色模式">🌙 护眼模式</button>
     <div class="auth-shell">
       <div class="auth-hero">
         <div>
@@ -122,7 +133,7 @@
                 <input type="text" id="input-otp-code" class="auth-input otp-code-input" inputmode="numeric" maxlength="10" placeholder="00000000" autocomplete="one-time-code">
               </div>
               <button type="submit" id="btn-verify-submit" class="auth-submit-btn">验证并进入题库</button>
-              <div style="margin-top:10px;padding:9px 11px;background:#f8fafc;border:1px solid var(--border-light);border-radius:8px;font-size:12px;color:var(--text-secondary);line-height:1.6;">
+              <div style="margin-top:10px;padding:9px 11px;background:var(--bg-subtle);border:1px solid var(--border-light);border-radius:8px;font-size:12px;color:var(--text-secondary);line-height:1.6;">
                 💡 提示：如果邮件中显示的是一键确认链接，直接点击该链接也会自动跳回本页完成登录。
               </div>
               <div class="auth-helper-row">
@@ -153,7 +164,7 @@
             📚 真题练习 <span class="nav-badge" id="badge-total">0</span>
           </button>
           <button class="nav-tab" data-tab="knowledge">
-            🎯 知识点图谱
+            🎯 知识点 &amp; 榜单
           </button>
           <button class="nav-tab" data-tab="wrong">
             ⭐ 错题库 <span class="nav-badge badge-amber" id="badge-wrong">0</span>
@@ -166,8 +177,9 @@
         <div class="topbar-actions">
           <span class="sync-pill" id="cloud-sync-pill" title="错题库、笔记与历史模拟试卷自动同步至云端">☁️ 云端已同步</span>
           <span class="user-email-pill" id="topbar-user-email" title=""></span>
+          <button class="icon-btn-dark" data-toggle-theme title="切换深色护眼模式 / 浅色模式">🌙</button>
           <button class="icon-btn-dark" id="btn-backup-modal" title="导出或导入本地 JSON 备份">
-            💾 备份
+            💾<span class="hide-xs"> 备份</span>
           </button>
           <button class="icon-btn-dark" id="btn-sign-out" title="退出当前海大邮箱账号">
             退出
@@ -291,17 +303,24 @@
         </div>
       </section>
 
-      <!-- ================= VIEW 2: KNOWLEDGE POINT MAP ================= -->
+      <!-- ================= VIEW 2: KNOWLEDGE POINT MAP & CAMPUS TOP 20 ================= -->
       <section class="view-panel" id="view-knowledge">
         <div class="practice-toolbar" style="margin-bottom:16px;">
           <div class="toolbar-left">
-            <span class="result-count"><strong>知识点考频图谱</strong> · 点击任意知识点直接进入专项刷题，或勾选为一键组卷重点</span>
+            <div class="segmented" id="knowledge-subtab-switch">
+              <button class="active" data-subtab="map">🎯 知识点考频图谱</button>
+              <button data-subtab="top-wrong">🔥 全校高频错题榜 Top 20</button>
+              <button data-subtab="top-freq">📈 历年高频真题 Top 20</button>
+            </div>
           </div>
           <div class="toolbar-right">
+            <button class="btn btn-sm hidden" id="btn-refresh-top-wrong">↻ 刷新榜单</button>
+            <button class="btn btn-sm btn-blue hidden" id="btn-top-to-paper">⚡ 将上榜难题加入组卷</button>
             <button class="btn btn-primary btn-sm" id="btn-goto-builder-from-kp">前往一键组卷 →</button>
           </div>
         </div>
         <div class="kp-dashboard-grid" id="kp-dashboard-grid"></div>
+        <div id="campus-leaderboard-panel" class="hidden"></div>
       </section>
 
       <!-- ================= VIEW 3: WRONG QUESTIONS BANK ================= -->
@@ -317,6 +336,7 @@
             </select>
           </div>
           <div class="toolbar-right">
+            <button class="btn btn-sm" id="btn-open-campus-top-wrong">🔥 全校高频错题榜</button>
             <button class="btn btn-sm btn-primary" id="btn-wrong-focus">🎯 错题专注刷题</button>
             <button class="btn btn-sm btn-blue" id="btn-wrong-to-paper">📄 错题一键组卷</button>
           </div>
@@ -574,6 +594,6 @@
   <!-- Local vendored KaTeX + Supabase JS SDK (with CDN fallback) -->
   <script src="./assets/katex/katex.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js';document.head.appendChild(s);"></script>
   <script src="./assets/supabase/supabase.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js';document.head.appendChild(s);"></script>
-  <script type="module" src="./js/app.js?v=2024a"></script>
+  <script type="module" src="./js/app.js?v=20261227b"></script>
 </body>
 </html>

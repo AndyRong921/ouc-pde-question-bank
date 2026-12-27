@@ -9,6 +9,7 @@ import { store } from './store.js';
 import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js';
 import {
   fetchProtectedQuestionBank,
+  fetchTopWrongQuestions,
   getSupabase,
   isValidOucEmail
 } from './supabaseClient.js';
@@ -31,6 +32,10 @@ let CHAPTER_KP_TREE = []; // [{ chapter, count, kps: [{ name, count }] }]
 let ALL_TYPES = [];
 
 let activeTab = 'practice';
+let knowledgeSubTab = 'map'; // 'map' | 'top-wrong' | 'top-freq'
+let campusTopWrong = null;   // null = not loaded yet, array = [{ question_id, wrong_count }]
+let campusTopWrongLoading = false;
+let bankFromCache = false;
 let practiceMode = 'list'; // 'list' | 'focus'
 let focusIndex = 0;
 let currentPage = 1;
@@ -85,6 +90,46 @@ function applyPreviewScale() {
     inner.style.marginLeft = '0';
     inner.style.height = 'auto';
   }
+}
+
+// ---- Dark Mode Theme Manager ----
+const THEME_STORAGE_KEY = 'ouc_pde_theme';
+
+function applyTheme(theme) {
+  const isDark = theme === 'dark';
+  if (isDark) {
+    document.documentElement.dataset.theme = 'dark';
+  } else {
+    delete document.documentElement.dataset.theme;
+  }
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, isDark ? 'dark' : 'light');
+  } catch {
+    // ignore
+  }
+  const metaColor = document.getElementById('meta-theme-color');
+  if (metaColor) metaColor.setAttribute('content', isDark ? '#0b1120' : '#0c2340');
+
+  document.querySelectorAll('[data-toggle-theme]').forEach(btn => {
+    if (btn.classList.contains('auth-theme-fab')) {
+      btn.textContent = isDark ? '☀️ 浅色模式' : '🌙 护眼模式';
+    } else {
+      btn.textContent = isDark ? '☀️' : '🌙';
+    }
+    btn.title = isDark ? '切换为浅色纸张模式' : '切换为深色护眼模式（熬夜刷题推荐）';
+  });
+}
+
+function initThemeToggle() {
+  const current = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  applyTheme(current);
+  document.querySelectorAll('[data-toggle-theme]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      applyTheme(next);
+      showToast(next === 'dark' ? '🌙 已开启深色护眼模式（导出 PDF 仍保持白纸蓝字）' : '☀️ 已切换为浅色纸张模式');
+    });
+  });
 }
 
 // ---- Utilities ----
@@ -194,9 +239,10 @@ async function checkLocalLatexServer() {
   }
 }
 
-// ---- Data Loading & Indexing (RLS-protected Supabase DB) ----
-async function loadQuestionBank() {
-  const data = await fetchProtectedQuestionBank();
+// ---- Data Loading & Indexing (RLS-protected Supabase DB + Versioned IndexedDB Cache) ----
+async function loadQuestionBank({ forceRefresh = false } = {}) {
+  const data = await fetchProtectedQuestionBank({ forceRefresh });
+  bankFromCache = Boolean(data.fromCache);
   ALL_PAPERS = (data.papers || []).slice().sort((a, b) => {
     if (b.year !== a.year) return b.year - a.year;
     return String(a.variant).localeCompare(String(b.variant));
@@ -587,7 +633,150 @@ function renderPracticeView() {
   }
 }
 
-// ---- Render Knowledge Map Dashboard ----
+// ---- Render Knowledge Map & Campus Top 20 Leaderboard ----
+async function loadCampusTopWrong(force = false) {
+  if (campusTopWrongLoading) return;
+  if (campusTopWrong !== null && !force) return;
+  campusTopWrongLoading = true;
+  renderKnowledgeSection();
+  try {
+    campusTopWrong = await fetchTopWrongQuestions(20);
+  } catch (err) {
+    console.warn('Failed to load campus top wrong questions:', err);
+    campusTopWrong = [];
+    showToast('全校高频错题榜加载失败，请稍后重试');
+  } finally {
+    campusTopWrongLoading = false;
+    if (activeTab === 'knowledge') renderKnowledgeSection();
+  }
+}
+
+function getTopFrequentExamQuestions(limit = 20) {
+  const seen = new Set();
+  const unique = [];
+  for (const q of ALL_QUESTIONS) {
+    if (seen.has(q._normKey)) continue;
+    seen.add(q._normKey);
+    if (q._freq >= 2) unique.push(q);
+  }
+  unique.sort((a, b) => b._freq - a._freq || b.year - a.year);
+  return unique.slice(0, limit);
+}
+
+function renderMedalLabel(rank) {
+  if (rank === 1) return `<span class="lb-rank-medal top1">🥇 TOP 1</span>`;
+  if (rank === 2) return `<span class="lb-rank-medal top2">🥈 TOP 2</span>`;
+  if (rank === 3) return `<span class="lb-rank-medal top3">🥉 TOP 3</span>`;
+  return `<span class="lb-rank-medal">#${rank}</span>`;
+}
+
+function renderKnowledgeSection() {
+  const mapGrid = document.getElementById('kp-dashboard-grid');
+  const lbPanel = document.getElementById('campus-leaderboard-panel');
+  const refreshBtn = document.getElementById('btn-refresh-top-wrong');
+  const addTopBtn = document.getElementById('btn-top-to-paper');
+
+  document.querySelectorAll('#knowledge-subtab-switch button').forEach(b => {
+    b.classList.toggle('active', b.dataset.subtab === knowledgeSubTab);
+  });
+
+  if (knowledgeSubTab === 'map') {
+    mapGrid.classList.remove('hidden');
+    lbPanel.classList.add('hidden');
+    refreshBtn.classList.add('hidden');
+    addTopBtn.classList.add('hidden');
+    renderKnowledgeDashboard();
+    return;
+  }
+
+  mapGrid.classList.add('hidden');
+  lbPanel.classList.remove('hidden');
+  refreshBtn.classList.toggle('hidden', knowledgeSubTab !== 'top-wrong');
+
+  if (knowledgeSubTab === 'top-wrong') {
+    if (campusTopWrong === null || campusTopWrongLoading) {
+      addTopBtn.classList.add('hidden');
+      lbPanel.innerHTML = `
+        <div class="empty-state">
+          <div class="spinner"></div>
+          <h3>正在汇总全校匿名高频错题榜...</h3>
+        </div>
+      `;
+      if (campusTopWrong === null && !campusTopWrongLoading) loadCampusTopWrong(false);
+      return;
+    }
+
+    const validRows = campusTopWrong
+      .map(row => ({ ...row, question: QUESTION_BY_ID.get(row.question_id) }))
+      .filter(r => Boolean(r.question));
+
+    addTopBtn.classList.toggle('hidden', validRows.length === 0);
+
+    if (!validRows.length) {
+      lbPanel.innerHTML = `
+        <div class="empty-state">
+          <div style="font-size:40px;">🔥</div>
+          <h3>全校高频错题榜虚位以待</h3>
+          <p>该榜单完全匿名统计全校同学在「真题练习」中标为「☆ 加入错题库」的 Top 20 难题（绝不显示任何个人信息）。<br>现在快去刷题收藏你觉得难的题，或者先切到右侧 <strong>「📈 历年高频真题 Top 20」</strong> 刷历年反复考过的原题！</p>
+          <button class="btn btn-primary" id="btn-switch-top-freq" style="margin-top:8px;">查看历年高频真题 Top 20 →</button>
+        </div>
+      `;
+      return;
+    }
+
+    const maxCnt = Math.max(1, validRows[0].wrong_count);
+    lbPanel.innerHTML = `
+      <div class="leaderboard-intro">
+        <span>🔥 <strong>全校匿名高频错题榜 Top ${validRows.length}</strong> · 实时汇总海大同学们最常加入错题库的难题，考前冲刺优先攻克！</span>
+        <span style="font-size:12px;color:var(--text-muted);">🔒 仅聚合匿名人数，严格保护个人隐私</span>
+      </div>
+      <div class="leaderboard-list">
+        ${validRows.map((row, idx) => {
+          const pct = Math.max(12, Math.round((row.wrong_count / maxCnt) * 100));
+          return `
+            <div class="lb-item-wrap">
+              <div class="lb-rank-bar">
+                ${renderMedalLabel(idx + 1)}
+                <div class="lb-heat-wrap">
+                  <div class="lb-heat-track"><div class="lb-heat-fill" style="width:${pct}%"></div></div>
+                  <span class="lb-heat-label">🔥 ${row.wrong_count} 位同学标为难题</span>
+                </div>
+              </div>
+              ${buildQuestionCardHTML(row.question, idx + 1)}
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  } else if (knowledgeSubTab === 'top-freq') {
+    const topFreq = getTopFrequentExamQuestions(20);
+    addTopBtn.classList.toggle('hidden', topFreq.length === 0);
+    const maxFreq = Math.max(1, topFreq[0]?._freq || 1);
+    lbPanel.innerHTML = `
+      <div class="leaderboard-intro">
+        <span>📈 <strong>历年真题重复考频 Top ${topFreq.length}</strong> · 统计 2007–2024 共 ${ALL_PAPERS.length} 套期末真题中反复出现的原题，必背必拿分！</span>
+      </div>
+      <div class="leaderboard-list">
+        ${topFreq.map((q, idx) => {
+          const pct = Math.max(15, Math.round((q._freq / maxFreq) * 100));
+          return `
+            <div class="lb-item-wrap">
+              <div class="lb-rank-bar">
+                ${renderMedalLabel(idx + 1)}
+                <div class="lb-heat-wrap">
+                  <div class="lb-heat-track"><div class="lb-heat-fill" style="width:${pct}%"></div></div>
+                  <span class="lb-heat-label">📚 历年考过 ${q._freq} 次（${escapeHtml(q._appearances.slice(0, 4).join('、'))}${q._appearances.length > 4 ? ' 等' : ''}）</span>
+                </div>
+              </div>
+              ${buildQuestionCardHTML(q, idx + 1)}
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+}
+
 function renderKnowledgeDashboard() {
   const grid = document.getElementById('kp-dashboard-grid');
   grid.innerHTML = CHAPTER_KP_TREE.map(ch => {
@@ -932,7 +1121,7 @@ function switchTab(tab) {
   if (tab === 'practice') {
     renderPracticeView();
   } else if (tab === 'knowledge') {
-    renderKnowledgeDashboard();
+    renderKnowledgeSection();
   } else if (tab === 'wrong') {
     renderWrongView();
   } else if (tab === 'builder') {
@@ -1137,6 +1326,7 @@ function bindEvents() {
 
     if (activeTab === 'practice') renderPracticeView();
     else if (activeTab === 'wrong') renderWrongView();
+    else if (activeTab === 'knowledge') renderKnowledgeSection();
   };
 
   const handleNoteInput = e => {
@@ -1149,6 +1339,54 @@ function bindEvents() {
   document.getElementById('practice-content').addEventListener('input', handleNoteInput);
   document.getElementById('wrong-list-container').addEventListener('click', handleCardClick);
   document.getElementById('wrong-list-container').addEventListener('input', handleNoteInput);
+  document.getElementById('campus-leaderboard-panel').addEventListener('click', e => {
+    if (e.target.id === 'btn-switch-top-freq') {
+      knowledgeSubTab = 'top-freq';
+      renderKnowledgeSection();
+      return;
+    }
+    handleCardClick(e);
+  });
+  document.getElementById('campus-leaderboard-panel').addEventListener('input', handleNoteInput);
+
+  // Knowledge / Leaderboard sub-tab switcher
+  document.getElementById('knowledge-subtab-switch').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-subtab]');
+    if (!btn) return;
+    knowledgeSubTab = btn.dataset.subtab;
+    renderKnowledgeSection();
+    if (knowledgeSubTab === 'top-wrong') loadCampusTopWrong(false);
+  });
+
+  document.getElementById('btn-refresh-top-wrong').addEventListener('click', () => {
+    loadCampusTopWrong(true);
+    showToast('已刷新全校匿名高频错题榜');
+  });
+
+  document.getElementById('btn-top-to-paper').addEventListener('click', () => {
+    let qs = [];
+    if (knowledgeSubTab === 'top-wrong') {
+      qs = (campusTopWrong || []).map(r => QUESTION_BY_ID.get(r.question_id)).filter(Boolean);
+    } else if (knowledgeSubTab === 'top-freq') {
+      qs = getTopFrequentExamQuestions(20);
+    }
+    if (!qs.length) return;
+    let added = 0;
+    qs.slice(0, 15).forEach(q => {
+      if (!store.isInPaper(q.id)) {
+        store.toggleInPaper(q);
+        added++;
+      }
+    });
+    renderKnowledgeSection();
+    showToast(`已将前 ${Math.min(qs.length, 15)} 道上榜重点题中的 ${added} 道新题加入组卷篮！`);
+  });
+
+  document.getElementById('btn-open-campus-top-wrong')?.addEventListener('click', () => {
+    knowledgeSubTab = 'top-wrong';
+    switchTab('knowledge');
+    loadCampusTopWrong(true);
+  });
 
   // Focus mode keyboard shortcuts
   document.addEventListener('keydown', e => {
@@ -1547,7 +1785,11 @@ function bindEvents() {
       pill.title = `云端同步暂时异常（${detail}），数据已保留在本地，稍后将自动重试`;
     } else {
       pill.textContent = '☁️ 云端已同步';
-      pill.title = '错题库、笔记与历史模拟试卷已同步至你的海大邮箱账号';
+      pill.title = bankFromCache
+        ? '个人进度已云端同步 · 题库命中本地版本缓存（秒开省流量）'
+        : '错题库、笔记与历史模拟试卷已同步至你的海大邮箱账号';
+      // Invalidate cached campus leaderboard so fresh wrong edits show up next time
+      campusTopWrong = null;
     }
   });
 }
@@ -1621,6 +1863,7 @@ async function handleSignedIn(session) {
 
 // ---- Bootstrap ----
 async function init() {
+  initThemeToggle();
   showAuthChecking();
   initAuthUI({
     onSignedIn: session => handleSignedIn(session)
