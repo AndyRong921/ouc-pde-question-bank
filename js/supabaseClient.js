@@ -8,8 +8,67 @@ export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_56kK-c9Rv4k9GfDPEixsBg_v
 export const ALLOWED_DOMAIN = 'stu.ouc.edu.cn';
 
 const OUC_EMAIL_REGEX = /^[a-z0-9._%+-]+@stu\.ouc\.edu\.cn$/i;
+const REMEMBER_PREF_KEY = 'ouc_pde_keep_signed_in';
 
 let _client = null;
+
+/**
+ * Returns whether "Keep signed in" is enabled (defaults to true).
+ */
+export function getKeepSignedInPref() {
+  try {
+    const val = localStorage.getItem(REMEMBER_PREF_KEY);
+    return val === null ? true : val === '1';
+  } catch {
+    return true;
+  }
+}
+
+export function setKeepSignedInPref(enabled) {
+  try {
+    localStorage.setItem(REMEMBER_PREF_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage quota/privacy mode errors
+  }
+}
+
+/**
+ * Dynamic auth storage adapter:
+ * - When "Keep signed in" is checked (default): persists refresh session in localStorage
+ *   so the student stays logged in across browser/phone restarts automatically.
+ * - When unchecked (e.g. library/shared PC): stores session in sessionStorage only,
+ *   automatically clearing when the browser tab closes.
+ */
+const dynamicAuthStorage = {
+  getItem(key) {
+    try {
+      return localStorage.getItem(key) ?? sessionStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  setItem(key, value) {
+    try {
+      if (getKeepSignedInPref()) {
+        localStorage.setItem(key, value);
+        sessionStorage.removeItem(key);
+      } else {
+        sessionStorage.setItem(key, value);
+        localStorage.removeItem(key);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  },
+  removeItem(key) {
+    try {
+      localStorage.removeItem(key);
+      sessionStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+  }
+};
 
 export function getSupabase() {
   if (_client) return _client;
@@ -18,6 +77,7 @@ export function getSupabase() {
   }
   _client = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
     auth: {
+      storage: dynamicAuthStorage,
       persistSession: true,
       autoRefreshToken: true,
       detectSessionInUrl: true

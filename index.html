@@ -2,7 +2,8 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0c2340">
   <title>数学物理方程 · 历年真题库与智能组卷系统（中国海洋大学）</title>
   <!-- Local vendored KaTeX (falls back to jsDelivr CDN automatically if needed) -->
   <link rel="stylesheet" href="./assets/katex/katex.min.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css';">
@@ -103,6 +104,11 @@
                 <span>向你的 @stu.ouc.edu.cn 邮箱发送一次性验证码或登录链接</span>
               </div>
             </form>
+
+            <label class="toggle-row" style="margin:14px 0 0 0;padding-top:12px;border-top:1px dashed var(--border-light);font-size:12.5px;color:var(--text-secondary);">
+              <span>🔒 保持登录状态（下次打开自动登录，公用电脑请取消勾选）</span>
+              <input type="checkbox" id="auth-keep-signed-in" checked>
+            </label>
           </div>
 
           <!-- Step 2: 6-digit OTP Verification Panel -->
@@ -197,9 +203,14 @@
 
       <!-- ================= VIEW 1: PRACTICE QUESTION BANK ================= -->
       <section class="view-panel active" id="view-practice">
+        <div class="mobile-filter-backdrop" id="mobile-filter-backdrop"></div>
         <div class="practice-layout">
-          <!-- Left Filter Sidebar -->
-          <aside class="filter-sidebar">
+          <!-- Left Filter Sidebar (becomes slide-over drawer on mobile) -->
+          <aside class="filter-sidebar" id="filter-sidebar">
+            <div class="mobile-drawer-header">
+              <strong>🔍 筛选试题（题型 / 知识点 / 年份）</strong>
+              <button type="button" class="btn btn-sm" id="btn-close-mobile-filter">关闭</button>
+            </div>
             <div class="filter-group">
               <div class="filter-title">
                 <span>🔍 关键词搜索</span>
@@ -248,12 +259,18 @@
               <div class="filter-title"><span>🧠 按知识点分类练习</span></div>
               <div id="filter-kp-tree"></div>
             </div>
+            <div class="mobile-drawer-footer">
+              <button type="button" class="btn btn-primary" id="btn-apply-mobile-filter" style="width:100%;padding:10px;">查看筛选结果</button>
+            </div>
           </aside>
 
           <!-- Right Practice Feed -->
           <div class="practice-main">
             <div class="practice-toolbar">
               <div class="toolbar-left">
+                <button type="button" class="btn btn-sm btn-primary mobile-filter-trigger" id="btn-open-mobile-filter">
+                  🎛 筛选 <span id="mobile-filter-badge" class="hidden"></span>
+                </button>
                 <span class="result-count">当前筛选：<strong id="filtered-count">0</strong> 道题</span>
                 <span id="active-filter-pills" style="display:flex;gap:6px;flex-wrap:wrap;"></span>
               </div>
@@ -436,6 +453,7 @@
                   <button data-preview="answer">💙 蓝字答案卷预览</button>
                 </div>
                 <select class="filter-select" id="preview-zoom" style="width:auto;padding:5px 8px;">
+                  <option value="auto">适应屏幕</option>
                   <option value="0.6">缩放 60%</option>
                   <option value="0.72">缩放 72%</option>
                   <option value="0.85" selected>缩放 85%</option>

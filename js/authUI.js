@@ -11,9 +11,11 @@ import {
   ALLOWED_DOMAIN,
   formatAuthError,
   getAppRedirectUrl,
+  getKeepSignedInPref,
   getSupabase,
   isValidOucEmail,
-  normalizeOucEmail
+  normalizeOucEmail,
+  setKeepSignedInPref
 } from './supabaseClient.js';
 
 let authMode = 'register'; // 'register' | 'login' | 'otp'
@@ -135,6 +137,15 @@ export function openPasswordResetModal() {
 }
 
 export function initAuthUI({ onSignedIn }) {
+  // Sync "Keep signed in" toggle across auth portal
+  const keepCheckbox = document.getElementById('auth-keep-signed-in');
+  if (keepCheckbox) {
+    keepCheckbox.checked = getKeepSignedInPref();
+    keepCheckbox.addEventListener('change', e => {
+      setKeepSignedInPref(e.target.checked);
+    });
+  }
+
   // Mode tabs
   document.querySelectorAll('.auth-mode-tab').forEach(btn => {
     btn.addEventListener('click', () => switchAuthMode(btn.dataset.authMode));

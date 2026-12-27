@@ -52,11 +52,40 @@ let shuffleSeed = 1;
 let wrongFilter = { chapter: 'ALL', type: 'ALL' };
 let smartSelectedKPs = new Set();
 let previewMode = 'blank'; // 'blank' | 'answer'
-let previewZoom = 0.85;
+let previewZoom = window.innerWidth <= 860 ? 'auto' : 0.85;
 let localLatexAvailable = false;
 let eventsBound = false;
 let activeUserId = null;
 let bankLoaded = false;
+
+function computeEffectiveZoom() {
+  if (previewZoom !== 'auto') return Number(previewZoom) || 0.85;
+  const wrap = document.querySelector('.preview-canvas-wrap');
+  const availW = (wrap ? wrap.clientWidth : window.innerWidth) - 24;
+  // A4 width at 96dpi is ~794px
+  return Math.max(0.36, Math.min(1, availW / 794));
+}
+
+function applyPreviewScale() {
+  const inner = document.getElementById('a4-preview-container');
+  const wrap = document.querySelector('.preview-canvas-wrap');
+  if (!inner) return;
+  const scale = computeEffectiveZoom();
+  inner.style.transform = `scale(${scale})`;
+  inner.style.transformOrigin = 'top left';
+  // Center horizontally when scaled sheet fits within viewport; adjust height so no giant empty gap remains
+  const sheet = inner.querySelector('.a4-sheet');
+  if (sheet && wrap) {
+    const scaledW = sheet.offsetWidth * scale;
+    const availW = Math.max(0, wrap.clientWidth - 20);
+    const offsetX = scaledW < availW ? Math.floor((availW - scaledW) / 2) : 0;
+    inner.style.marginLeft = `${offsetX}px`;
+    inner.style.height = `${Math.ceil(inner.scrollHeight * scale)}px`;
+  } else {
+    inner.style.marginLeft = '0';
+    inner.style.height = 'auto';
+  }
+}
 
 // ---- Utilities ----
 function showToast(msg, duration = 2800) {
@@ -467,6 +496,22 @@ function renderPracticeView() {
     .map(p => `<span class="badge badge-type">${escapeHtml(p)}</span>`)
     .join('');
 
+  // Update mobile filter trigger badge
+  const mBadge = document.getElementById('mobile-filter-badge');
+  const mApplyBtn = document.getElementById('btn-apply-mobile-filter');
+  if (mBadge) {
+    if (pills.length > 0 || filterState.status !== 'ALL' || filterState.search.trim()) {
+      const cnt = pills.length + (filterState.status !== 'ALL' ? 1 : 0) + (filterState.search.trim() ? 1 : 0);
+      mBadge.textContent = `(${cnt})`;
+      mBadge.classList.remove('hidden');
+    } else {
+      mBadge.classList.add('hidden');
+    }
+  }
+  if (mApplyBtn) {
+    mApplyBtn.textContent = `查看筛选结果（共 ${filtered.length} 题）`;
+  }
+
   const container = document.getElementById('practice-content');
   const pagBar = document.getElementById('practice-pagination');
   const toggleAllBtn = document.getElementById('btn-toggle-all-answers');
@@ -705,8 +750,11 @@ function renderBuilderBasketAndPreview() {
 
   // Live A4 Paginated Preview
   const previewContainer = document.getElementById('a4-preview-container');
-  previewContainer.style.transform = `scale(${previewZoom})`;
+  previewContainer.style.height = 'auto';
+  previewContainer.style.transform = 'none';
+  previewContainer.style.marginLeft = '0';
   renderPaginatedExam(previewContainer, store.state.paperConfig, sections, previewMode === 'answer');
+  requestAnimationFrame(() => applyPreviewScale());
 }
 
 // ---- Smart Paper Generation Algorithm ----
@@ -1377,10 +1425,30 @@ function bindEvents() {
     renderBuilderBasketAndPreview();
   });
 
-  document.getElementById('preview-zoom').addEventListener('change', e => {
-    previewZoom = Number(e.target.value) || 0.85;
-    document.getElementById('a4-preview-container').style.transform = `scale(${previewZoom})`;
+  const zoomSel = document.getElementById('preview-zoom');
+  zoomSel.value = String(previewZoom);
+  zoomSel.addEventListener('change', e => {
+    previewZoom = e.target.value === 'auto' ? 'auto' : (Number(e.target.value) || 0.85);
+    applyPreviewScale();
   });
+
+  window.addEventListener('resize', () => {
+    if (activeTab === 'builder') applyPreviewScale();
+  });
+
+  // Mobile Filter Drawer Controls
+  const openMobileFilter = () => {
+    document.getElementById('filter-sidebar')?.classList.add('mobile-open');
+    document.getElementById('mobile-filter-backdrop')?.classList.add('open');
+  };
+  const closeMobileFilter = () => {
+    document.getElementById('filter-sidebar')?.classList.remove('mobile-open');
+    document.getElementById('mobile-filter-backdrop')?.classList.remove('open');
+  };
+  document.getElementById('btn-open-mobile-filter')?.addEventListener('click', openMobileFilter);
+  document.getElementById('btn-close-mobile-filter')?.addEventListener('click', closeMobileFilter);
+  document.getElementById('btn-apply-mobile-filter')?.addEventListener('click', closeMobileFilter);
+  document.getElementById('mobile-filter-backdrop')?.addEventListener('click', closeMobileFilter);
 
   // Export & Save Buttons
   document.getElementById('btn-export-exam-pdf').addEventListener('click', () => exportExamPDF(false));
