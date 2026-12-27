@@ -135,7 +135,7 @@ export function formatAuthError(err) {
 }
 
 /**
- * Fetch all 29 exam papers and 388 questions from RLS-protected Supabase tables.
+ * Fetch all exam papers and questions from RLS-protected Supabase tables.
  * Fails automatically if the user is not authenticated with an @stu.ouc.edu.cn account.
  */
 export async function fetchProtectedQuestionBank() {
