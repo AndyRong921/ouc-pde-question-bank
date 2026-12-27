@@ -1,16 +1,20 @@
 /**
- * LocalStorage-backed study state manager:
+ * Hybrid Cloud (Supabase PostgreSQL) + LocalStorage-cached study state manager:
  * - Wrong / hard questions bank (错题库) with timestamps
  * - Mastered questions tracking (已掌握)
  * - Personal notes per question (个人笔记)
  * - Active Exam Paper Builder state (组卷篮 + 卷头配置)
  * - Auto-incrementing mock exam counter (模拟试卷（一）、（二）、（三）...)
  * - Saved mock exams history (历史组卷记录)
+ *
+ * Syncs automatically to `public.user_study_state` per signed-in @stu.ouc.edu.cn account!
  */
 
 import { toChineseNumber } from './latexGenerator.js';
+import { fetchCloudStudyState, saveCloudStudyState } from './supabaseClient.js';
 
-const STORAGE_KEY = 'ouc_pde_qbank_state_v1';
+const STORAGE_PREFIX = 'ouc_pde_qbank_state_v2_';
+const LEGACY_STORAGE_KEY = 'ouc_pde_qbank_state_v1';
 
 export function makeDefaultHeader(seqNum = 1) {
   const cn = toChineseNumber(seqNum);
@@ -31,48 +35,160 @@ export function makeDefaultHeader(seqNum = 1) {
 
 function defaultState() {
   return {
-    wrongMap: {},       // { [qid]: timestampMs }
-    masteredMap: {},    // { [qid]: timestampMs }
-    notesMap: {},       // { [qid]: string }
-    paperCounter: 1,    // Next sequence number for 模拟试卷（一）...
+    wrongMap: {},
+    masteredMap: {},
+    notesMap: {},
+    paperCounter: 1,
     paperConfig: makeDefaultHeader(1),
-    paperItems: [],     // [{ id: qid, score: number, typeName: string }]
-    savedPapers: []     // [{ uid, seqNum, createdAt, config, items }]
+    paperItems: [],
+    savedPapers: []
   };
+}
+
+function mergeWithDefaults(partial) {
+  const base = defaultState();
+  const counter = Number(partial?.paperCounter || partial?.paper_counter || 1);
+  const rawCfg = partial?.paperConfig || partial?.paper_config || {};
+  return {
+    wrongMap: partial?.wrongMap || partial?.wrong_map || base.wrongMap,
+    masteredMap: partial?.masteredMap || partial?.mastered_map || base.masteredMap,
+    notesMap: partial?.notesMap || partial?.notes_map || base.notesMap,
+    paperCounter: counter,
+    paperConfig: {
+      ...makeDefaultHeader(counter),
+      ...(rawCfg && typeof rawCfg === 'object' ? rawCfg : {})
+    },
+    paperItems: Array.isArray(partial?.paperItems || partial?.paper_items)
+      ? (partial?.paperItems || partial?.paper_items)
+      : [],
+    savedPapers: Array.isArray(partial?.savedPapers || partial?.saved_papers)
+      ? (partial?.savedPapers || partial?.saved_papers)
+      : []
+  };
+}
+
+function hasAnyUserData(s) {
+  return (
+    Object.keys(s.wrongMap || {}).length > 0 ||
+    Object.keys(s.masteredMap || {}).length > 0 ||
+    Object.keys(s.notesMap || {}).length > 0 ||
+    (s.paperItems || []).length > 0 ||
+    (s.savedPapers || []).length > 0
+  );
 }
 
 class StudyStore {
   constructor() {
-    this.state = this._load();
+    this.userId = null;
+    this.state = defaultState();
     this.listeners = new Set();
+    this.syncListeners = new Set();
+    this.syncStatus = 'idle'; // 'idle' | 'syncing' | 'synced' | 'error'
+    this._syncTimer = null;
   }
 
-  _load() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return defaultState();
-      const parsed = JSON.parse(raw);
-      const base = defaultState();
-      return {
-        ...base,
-        ...parsed,
-        paperConfig: {
-          ...makeDefaultHeader(parsed.paperCounter || 1),
-          ...(parsed.paperConfig || {})
-        }
-      };
-    } catch (e) {
-      console.warn('Failed to load state from localStorage:', e);
-      return defaultState();
+  _storageKey() {
+    return this.userId ? `${STORAGE_PREFIX}${this.userId}` : LEGACY_STORAGE_KEY;
+  }
+
+  _emitSync(status, detail = '') {
+    this.syncStatus = status;
+    this.syncListeners.forEach(fn => fn(status, detail));
+  }
+
+  onSyncStatus(fn) {
+    this.syncListeners.add(fn);
+    return () => this.syncListeners.delete(fn);
+  }
+
+  /**
+   * Bind store to signed-in Supabase user and hydrate from cloud (merging any legacy local cache on first login).
+   */
+  async bindUser(userId) {
+    this.userId = userId;
+    // Load local cache first for snappy render
+    const localCached = this._readLocal(this._storageKey()) || this._readLocal(LEGACY_STORAGE_KEY);
+    if (localCached) {
+      this.state = mergeWithDefaults(localCached);
+    } else {
+      this.state = defaultState();
     }
+
+    if (!userId) {
+      this._emitSync('idle');
+      this.listeners.forEach(fn => fn(this.state));
+      return;
+    }
+
+    this._emitSync('syncing');
+    try {
+      const cloudRow = await fetchCloudStudyState(userId);
+      if (cloudRow) {
+        this.state = mergeWithDefaults(cloudRow);
+        this._writeLocal();
+        this._emitSync('synced');
+      } else {
+        // First time this account logs in: push local progress (if any) or initialize cloud row
+        if (hasAnyUserData(this.state)) {
+          await saveCloudStudyState(userId, this.state);
+        } else {
+          await saveCloudStudyState(userId, this.state);
+        }
+        this._writeLocal();
+        this._emitSync('synced');
+      }
+    } catch (err) {
+      console.warn('Cloud state hydrate failed, using local cache:', err);
+      this._emitSync('error', err?.message || '同步失败');
+    }
+
+    this.listeners.forEach(fn => fn(this.state));
+  }
+
+  unbindUser() {
+    clearTimeout(this._syncTimer);
+    this.userId = null;
+    this.state = defaultState();
+    this._emitSync('idle');
+    this.listeners.forEach(fn => fn(this.state));
+  }
+
+  _readLocal(key) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  _writeLocal() {
+    try {
+      localStorage.setItem(this._storageKey(), JSON.stringify(this.state));
+    } catch (e) {
+      console.warn('Failed to write local cache:', e);
+    }
+  }
+
+  _scheduleCloudSave() {
+    if (!this.userId) return;
+    clearTimeout(this._syncTimer);
+    this._emitSync('syncing');
+    const uid = this.userId;
+    this._syncTimer = setTimeout(async () => {
+      try {
+        await saveCloudStudyState(uid, this.state);
+        this._emitSync('synced');
+      } catch (err) {
+        console.warn('Cloud state save failed:', err);
+        this._emitSync('error', err?.message || '网络异常');
+      }
+    }, 650);
   }
 
   _save() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
-    } catch (e) {
-      console.warn('Failed to save state:', e);
-    }
+    this._writeLocal();
+    this._scheduleCloudSave();
     this.listeners.forEach(fn => fn(this.state));
   }
 
@@ -188,7 +304,6 @@ class StudyStore {
   movePaperItem(id, direction) {
     const item = this.state.paperItems.find(it => it.id === id);
     if (!item) return;
-    // Find indices of items within the same section type
     const sameTypeIndices = [];
     this.state.paperItems.forEach((it, idx) => {
       if (it.typeName === item.typeName) sameTypeIndices.push(idx);
@@ -225,9 +340,6 @@ class StudyStore {
     this._save();
   }
 
-  /**
-   * Save current mock paper to history and auto-increment sequence number for next paper.
-   */
   saveCurrentPaperAndAdvance() {
     if (!this.state.paperItems.length) return null;
     const record = {
@@ -238,20 +350,10 @@ class StudyStore {
       items: this.state.paperItems.map(x => ({ ...x }))
     };
     this.state.savedPapers.unshift(record);
-    // Advance counter beyond highest used seqNum
     const nextNum = Math.max(this.state.paperCounter, record.seqNum) + 1;
     this.state.paperCounter = nextNum;
     this._save();
     return record;
-  }
-
-  startNextNumberedPaper(keepItems = false) {
-    const nextNum = this.state.paperCounter;
-    this.state.paperConfig = makeDefaultHeader(nextNum);
-    if (!keepItems) {
-      this.state.paperItems = [];
-    }
-    this._save();
   }
 
   loadSavedPaper(uid) {
@@ -268,7 +370,6 @@ class StudyStore {
     this._save();
   }
 
-  // --- Backup / Restore ---
   exportBackupJSON() {
     return JSON.stringify(this.state, null, 2);
   }
@@ -276,10 +377,7 @@ class StudyStore {
   importBackupJSON(jsonStr) {
     const parsed = JSON.parse(jsonStr);
     if (!parsed || typeof parsed !== 'object') throw new Error('Invalid backup format');
-    this.state = {
-      ...defaultState(),
-      ...parsed
-    };
+    this.state = mergeWithDefaults(parsed);
     this._save();
   }
 }

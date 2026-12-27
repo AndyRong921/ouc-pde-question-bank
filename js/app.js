@@ -7,6 +7,18 @@ import { generateXeLaTeX, toChineseNumber } from './latexGenerator.js';
 import { escapeHtml, renderMathHTML } from './mathRenderer.js';
 import { store } from './store.js';
 import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js';
+import {
+  fetchProtectedQuestionBank,
+  getSupabase,
+  isValidOucEmail
+} from './supabaseClient.js';
+import {
+  initAuthUI,
+  openPasswordResetModal,
+  showAuthChecking,
+  showAuthPortal,
+  showMainAppShell
+} from './authUI.js';
 
 const LOCAL_LATEX_URL = 'http://127.0.0.1:8765';
 const PAGE_SIZE = 15;
@@ -42,6 +54,9 @@ let smartSelectedKPs = new Set();
 let previewMode = 'blank'; // 'blank' | 'answer'
 let previewZoom = 0.85;
 let localLatexAvailable = false;
+let eventsBound = false;
+let activeUserId = null;
+let bankLoaded = false;
 
 // ---- Utilities ----
 function showToast(msg, duration = 2800) {
@@ -150,16 +165,15 @@ async function checkLocalLatexServer() {
   }
 }
 
-// ---- Data Loading & Indexing ----
+// ---- Data Loading & Indexing (RLS-protected Supabase DB) ----
 async function loadQuestionBank() {
-  const res = await fetch('./data/questions.json');
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = await res.json();
+  const data = await fetchProtectedQuestionBank();
   ALL_PAPERS = (data.papers || []).slice().sort((a, b) => {
     if (b.year !== a.year) return b.year - a.year;
     return String(a.variant).localeCompare(String(b.variant));
   });
 
+  QUESTION_BY_ID = new Map();
   // Flatten questions and attach paper metadata + duplicate frequency stats
   const flat = [];
   const freqMap = new Map();
@@ -1442,28 +1456,130 @@ function bindEvents() {
   store.subscribe(() => {
     updateGlobalStats();
   });
+
+  // Sign out button
+  document.getElementById('btn-sign-out').addEventListener('click', async () => {
+    const sb = getSupabase();
+    await sb.auth.signOut();
+    handleSignedOut('您已安全退出登录。');
+  });
+
+  // Live cloud sync indicator in topbar
+  store.onSyncStatus((status, detail) => {
+    const pill = document.getElementById('cloud-sync-pill');
+    if (!pill) return;
+    pill.classList.remove('syncing', 'error');
+    if (status === 'syncing') {
+      pill.classList.add('syncing');
+      pill.textContent = '☁️ 同步中...';
+      pill.title = '正在将学习进度保存至云端...';
+    } else if (status === 'error') {
+      pill.classList.add('error');
+      pill.textContent = '⚠️ 本地暂存';
+      pill.title = `云端同步暂时异常（${detail}），数据已保留在本地，稍后将自动重试`;
+    } else {
+      pill.textContent = '☁️ 云端已同步';
+      pill.title = '错题库、笔记与历史模拟试卷已同步至你的海大邮箱账号';
+    }
+  });
 }
 
-// ---- Bootstrap ----
-async function init() {
+function handleSignedOut(notice = '') {
+  activeUserId = null;
+  bankLoaded = false;
+  ALL_PAPERS = [];
+  ALL_QUESTIONS = [];
+  QUESTION_BY_ID = new Map();
+  revealedIds.clear();
+  store.unbindUser();
+  showAuthPortal(notice);
+}
+
+async function handleSignedIn(session) {
+  const user = session?.user;
+  if (!user || !isValidOucEmail(user.email)) {
+    const sb = getSupabase();
+    await sb.auth.signOut();
+    handleSignedOut('仅支持中国海洋大学学生邮箱（@stu.ouc.edu.cn）登录使用。');
+    return;
+  }
+
+  // Avoid duplicate bootstrap if same user already active and loaded
+  if (activeUserId === user.id && bankLoaded) {
+    showMainAppShell(user.email);
+    return;
+  }
+
+  activeUserId = user.id;
+  showMainAppShell(user.email);
+
+  const contentEl = document.getElementById('practice-content');
+  contentEl.innerHTML = `
+    <div class="empty-state">
+      <div class="spinner"></div>
+      <h3>正在从云端加载 29 套历年真题与您的个人学习记录...</h3>
+      <p>已验证海大校园账号：${escapeHtml(user.email)}</p>
+    </div>
+  `;
+
   try {
-    await Promise.all([loadQuestionBank(), waitForKatex(2500)]);
+    await Promise.all([
+      waitForKatex(2500),
+      store.bindUser(user.id),
+      loadQuestionBank()
+    ]);
+    bankLoaded = true;
     checkLocalLatexServer();
+    if (!eventsBound) {
+      bindEvents();
+      eventsBound = true;
+    }
     updateGlobalStats();
     renderFilterSidebar();
     syncBuilderConfigInputs();
     renderSmartKPCheckboxes();
-    bindEvents();
     renderPracticeView();
   } catch (err) {
-    console.error('Initialization failed:', err);
-    document.getElementById('practice-content').innerHTML = `
+    console.error('Failed to load protected question bank:', err);
+    contentEl.innerHTML = `
       <div class="empty-state">
-        <h3>题库数据加载失败</h3>
+        <h3>云端题库加载失败</h3>
         <p>${escapeHtml(err.message)}</p>
-        <p style="font-size:12.5px;color:var(--text-muted);">如果是直接双击打开本地 HTML，请使用本地 HTTP 服务（如 <code>python3 -m http.server</code>）或访问 GitHub Pages 链接。</p>
+        <button class="btn btn-primary" onclick="window.location.reload()">重试加载</button>
       </div>
     `;
+  }
+}
+
+// ---- Bootstrap ----
+async function init() {
+  showAuthChecking();
+  initAuthUI({
+    onSignedIn: session => handleSignedIn(session)
+  });
+
+  try {
+    const sb = getSupabase();
+
+    sb.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        handleSignedIn(session).then(() => openPasswordResetModal());
+      } else if (event === 'SIGNED_IN' && session) {
+        handleSignedIn(session);
+      } else if (event === 'SIGNED_OUT') {
+        handleSignedOut();
+      }
+    });
+
+    const { data, error } = await sb.auth.getSession();
+    if (error || !data?.session) {
+      showAuthPortal();
+      return;
+    }
+    await handleSignedIn(data.session);
+  } catch (err) {
+    console.error('Supabase initialization error:', err);
+    showAuthPortal(`连接认证服务失败：${err.message || err}`);
   }
 }
 
