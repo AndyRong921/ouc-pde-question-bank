@@ -185,7 +185,7 @@ export function initAuthUI({ onSignedIn }) {
       openVerifyStep(
         email,
         'signup',
-        `验证邮件已发送至 ${email}！请打开海大校园邮箱（如未看到请留意垃圾箱）：输入邮件中的 6 位验证码，或直接点击邮件中的确认链接即可完成注册。`
+        `验证邮件已发送至 ${email}！请打开海大校园邮箱（如未看到请留意垃圾箱）：输入邮件中的 8 位验证码，或直接点击邮件中的确认链接即可完成注册。`
       );
     } catch (err) {
       setAlert('error', formatAuthError(err));
@@ -268,7 +268,7 @@ export function initAuthUI({ onSignedIn }) {
       openVerifyStep(
         email,
         'email',
-        `登录验证邮件已发送至 ${email}！请输入邮件中的 6 位数字验证码，或直接点击邮件中的登录链接。`
+        `登录验证邮件已发送至 ${email}！请输入邮件中的 8 位数字验证码，或直接点击邮件中的登录链接。`
       );
     } catch (err) {
       setAlert('error', formatAuthError(err));
@@ -282,8 +282,8 @@ export function initAuthUI({ onSignedIn }) {
     e.preventDefault();
     setAlert('', '');
     const code = document.getElementById('input-otp-code').value.replace(/\s+/g, '');
-    if (!/^\d{6,8}$/.test(code)) {
-      setAlert('error', '请输入邮件中的 6 位数字验证码。');
+    if (!/^\d{6,10}$/.test(code)) {
+      setAlert('error', '请输入邮件中的数字验证码（通常为 8 位数字）。');
       return;
     }
 

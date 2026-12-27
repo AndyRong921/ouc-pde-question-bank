@@ -1724,9 +1724,9 @@ button, input, select, textarea {
 .otp-code-input {
   text-align: center;
   font-family: var(--font-mono);
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 700;
-  letter-spacing: 8px;
+  letter-spacing: 5px;
   padding: 11px 12px;
 }
 
