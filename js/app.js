@@ -287,7 +287,7 @@ function getFilteredQuestions() {
   let list = ALL_QUESTIONS.filter(q => {
     if (filterState.type !== 'ALL' && q.question_type !== filterState.type) return false;
     if (filterState.paper === 'RECENT_5') {
-      if (q.year < 2019) return false;
+      if (q.year < 2020) return false;
     } else if (filterState.paper !== 'ALL' && q.paper_id !== filterState.paper) {
       return false;
     }
@@ -356,7 +356,7 @@ function renderFilterSidebar() {
   const prevVal = filterState.paper;
   paperSel.innerHTML = `
     <option value="ALL">全部试卷（共 ${ALL_PAPERS.length} 套）</option>
-    <option value="RECENT_5">🔥 近 5 年真题（2019–2023）</option>
+    <option value="RECENT_5">🔥 近 5 年真题（2020–2024）</option>
   ` + ALL_PAPERS.map(p =>
     `<option value="${escapeHtml(p.paper_id)}">${escapeHtml(p.year)} 秋季 ${escapeHtml(p.variant)}卷${p.college ? ' · ' + escapeHtml(p.college) : ''} (${p.questions.length}题)</option>`
   ).join('');
@@ -787,7 +787,7 @@ function runSmartGenerate({ preferWrong = false, preferRecent = true, kps = null
       let weight = Math.random() * 10;
       if (selectedKPs.size > 0 && kpMatch) weight += 100;
       if (preferWrong && store.isWrong(q.id)) weight += 60;
-      if (preferRecent && q.year >= 2019) weight += 25;
+      if (preferRecent && q.year >= 2020) weight += 25;
       return { q, weight };
     });
 
@@ -1585,7 +1585,7 @@ async function handleSignedIn(session) {
   contentEl.innerHTML = `
     <div class="empty-state">
       <div class="spinner"></div>
-      <h3>正在从云端加载 29 套历年真题与您的个人学习记录...</h3>
+      <h3>正在从云端加载全部历年真题与您的个人学习记录...</h3>
       <p>已验证海大校园账号：${escapeHtml(user.email)}</p>
     </div>
   `;
