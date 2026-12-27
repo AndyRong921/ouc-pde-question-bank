@@ -1,26 +1,27 @@
 /**
  * Pixel-accurate A4 Paginated Exam Paper Renderer matching:
- * "2023秋季学期数学物理方程期末考试A.pdf"
+ * "2023秋季学期数学物理方程期末考试A.pdf" & OUC Haide College English Exam Layout
  *
  * Features:
  * - Exact A4 portrait pages (210mm x 297mm) with real measured pagination
  * - Left vertical rotated student info strip + dashed "装—订—线" ONLY on Page 1
- * - Exact header with 2026年秋季学期, editable title ("……模拟试卷（一）"), scoring table
- * - Auto-filled total page count ("共 X 页") in Page 1 notice AND every page footer
- * - Exact footer: "+-----------数学物理方程------- 第 X 页 共 Y 页 +"
- * - Supports blank exam mode AND blue-text reference answer mode (#0047AB)
- * - Clean vector browser print-to-PDF via dedicated @media print container
+ * - Exact header, editable title, scoring table, auto-filled total page count ("共 X 页")
+ * - Supports Chinese exams (PDE) AND English exams (Bayesian / Haide foreign-partner courses)
+ * - Supports embedded stem/answer figures cleanly on A4 preview & print PDF
+ * - Automatically strips question appendices out of the exam body and collects them cleanly
+ *   as Appendix A, B, C... at the VERY END of the generated exam paper!
  */
 
-import { formatSectionHeading } from './latexGenerator.js';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js';
+import { collectExamAppendices, formatSectionHeading } from './latexGenerator.js?v=20261227d';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261227d';
 
 export const TYPE_ORDER = ['简答题', '填空题', '选择题', '解答题', '计算题', '证明题', '综合题'];
 
 /**
- * Group basket items into ordered sections matching standard exam order.
+ * Group basket items into ordered sections matching the active course's question type order.
  */
-export function groupPaperSections(paperItems, questionById) {
+export function groupPaperSections(paperItems, questionById, customTypeOrder = null) {
+  const order = Array.isArray(customTypeOrder) && customTypeOrder.length ? customTypeOrder : TYPE_ORDER;
   const buckets = new Map();
   paperItems.forEach(item => {
     const q = questionById.get(item.id);
@@ -31,8 +32,8 @@ export function groupPaperSections(paperItems, questionById) {
   });
 
   const sortedTypes = Array.from(buckets.keys()).sort((a, b) => {
-    const ia = TYPE_ORDER.indexOf(a);
-    const ib = TYPE_ORDER.indexOf(b);
+    const ia = order.indexOf(a);
+    const ib = order.indexOf(b);
     return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
   });
 
@@ -42,19 +43,53 @@ export function groupPaperSections(paperItems, questionById) {
   }));
 }
 
-function buildHeaderBlockHTML(config, showAnswers) {
+function buildHeaderBlockHTML(config, showAnswers, sections = []) {
+  const isEn = config.examLanguage === 'en';
   const title = escapeHtml(config.title || '中国海洋大学全日制本科课程期末考试模拟试卷（一）');
+  const subtitleText = isEn ? 'Reference Solutions' : '参考答案与解析';
   const subtitleHtml = showAnswers && config.answerBadge !== false
-    ? `<div class="exam-answer-subtitle">参考答案与解析</div>`
+    ? `<div class="exam-answer-subtitle">${subtitleText}</div>`
     : '';
   const year = escapeHtml(config.year || '2026');
-  const semester = escapeHtml(config.semester || '秋');
+  const semester = escapeHtml(config.semester || (isEn ? '春' : '秋'));
   const subject = escapeHtml(config.subject || '数学物理方程');
   const college = escapeHtml(config.college || '海德学院');
   const paperType = escapeHtml(config.paperType || '模拟（一）');
   const author = escapeHtml(config.author || '方钟波');
   const reviewer = escapeHtml(config.reviewer || '');
   const stationery = escapeHtml(config.stationery || '无');
+
+  const totalQ = sections.reduce((sum, s) => sum + (s.items?.length || 0), 0);
+  const enColCount = Math.max(4, Math.min(8, totalQ || 4));
+  const scoreTableHTML = isEn
+    ? `
+      <table class="exam-score-table">
+        <tr>
+          <th class="col-label">Question</th>
+          ${Array.from({ length: enColCount }, (_, i) => `<th>${i + 1}</th>`).join('')}
+          <th class="col-total">Total</th>
+        </tr>
+        <tr>
+          <td class="col-label">Score</td>
+          ${Array.from({ length: enColCount }, () => '<td></td>').join('')}
+          <td class="col-total"></td>
+        </tr>
+      </table>
+    `
+    : `
+      <table class="exam-score-table">
+        <tr>
+          <th class="col-label">题号</th>
+          <th>一</th><th>二</th><th>三</th><th>四</th><th>五</th><th>六</th><th>七</th><th>八</th>
+          <th class="col-total">总分</th>
+        </tr>
+        <tr>
+          <td class="col-label">得分</td>
+          <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
+          <td class="col-total"></td>
+        </tr>
+      </table>
+    `;
 
   return `
     <div class="exam-header-block">
@@ -77,18 +112,7 @@ function buildHeaderBlockHTML(config, showAnswers) {
       <div class="exam-notice-row">
         <strong class="exam-notice-label">考试说明：</strong>本课程为闭卷考试，共<span class="exam-u exam-u-pg" data-total-pages>1</span>页，除考场规定的必需用品外还可携带的文具有<span class="exam-u exam-u-st">${stationery}</span>。
       </div>
-      <table class="exam-score-table">
-        <tr>
-          <th class="col-label">题号</th>
-          <th>一</th><th>二</th><th>三</th><th>四</th><th>五</th><th>六</th><th>七</th><th>八</th>
-          <th class="col-total">总分</th>
-        </tr>
-        <tr>
-          <td class="col-label">得分</td>
-          <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
-          <td class="col-total"></td>
-        </tr>
-      </table>
+      ${scoreTableHTML}
     </div>
   `;
 }
@@ -131,16 +155,21 @@ function buildFooterHTML(subject, pageNum, totalPages) {
 }
 
 /**
- * Split a long answer string into paragraph-level chunks without breaking $$...$$ blocks.
+ * Split a long text string (answer or appendix) into paragraph-level chunks without
+ * breaking $$...$$ math blocks or fenced ```code``` blocks!
  */
-function splitAnswerChunks(text) {
+function splitRichChunks(text) {
   if (!text) return [''];
-  // Protect $$...$$ blocks from being split internally
-  const displayBlocks = [];
-  const masked = text.replace(/\$\$[\s\S]*?\$\$/g, m => {
-    const idx = displayBlocks.length;
-    displayBlocks.push(m);
-    return `\n@@DISP_${idx}@@\n`;
+  const protectedBlocks = [];
+  let masked = String(text).replace(/```[\s\S]*?```/g, m => {
+    const idx = protectedBlocks.length;
+    protectedBlocks.push(m);
+    return `\n@@PROT_${idx}@@\n`;
+  });
+  masked = masked.replace(/\$\$[\s\S]*?\$\$/g, m => {
+    const idx = protectedBlocks.length;
+    protectedBlocks.push(m);
+    return `\n@@PROT_${idx}@@\n`;
   });
 
   const rawParts = masked
@@ -148,13 +177,13 @@ function splitAnswerChunks(text) {
     .map(p => p.trim())
     .filter(Boolean);
 
-  // Merge small standalone display equations with their preceding introductory sentence when short
   const merged = [];
   for (const part of rawParts) {
-    const restored = part.replace(/@@DISP_(\d+)@@/g, (_, idx) => displayBlocks[Number(idx)]);
+    const restored = part.replace(/@@PROT_(\d+)@@/g, (_, idx) => protectedBlocks[Number(idx)]);
     if (
       merged.length > 0 &&
-      /^@@DISP_\d+@@$/.test(part) &&
+      /^@@PROT_\d+@@$/.test(part) &&
+      restored.startsWith('$$') &&
       merged[merged.length - 1].length < 220
     ) {
       merged[merged.length - 1] += '\n' + restored;
@@ -165,19 +194,36 @@ function splitAnswerChunks(text) {
   return merged.length ? merged : [text];
 }
 
+function renderExamFigureHTML(fig, isAnswer = false) {
+  if (!fig || !fig.data_url) return '';
+  const cap = fig.caption_en || fig.caption_zh || '';
+  return `
+    <div class="exam-fig-box ${isAnswer ? 'exam-fig-answer' : ''}">
+      <img src="${fig.data_url}" alt="${escapeHtml(cap)}" class="exam-fig-img">
+      ${cap ? `<div class="exam-fig-cap">${escapeHtml(cap)}</div>` : ''}
+    </div>
+  `;
+}
+
 /**
- * Create flat list of measurable layout blocks (header, section titles, question stems, blue answers).
- * Splitting long answers by paragraph/display-math if needed prevents giant white gaps at page bottoms!
+ * Create flat list of measurable layout blocks (header, sections, stems, figures, blue answers,
+ * AND collected end-of-paper Appendices!).
  */
 function buildLayoutBlocks(config, sections, showAnswers) {
+  const isEn = config.examLanguage === 'en';
   const blocks = [];
+
   blocks.push({
     kind: 'header',
-    html: buildHeaderBlockHTML(config, showAnswers)
+    html: buildHeaderBlockHTML(config, showAnswers, sections)
+  });
+
+  const { list: appendices, byKey: appendixByKey } = collectExamAppendices(sections, {
+    includeBayesDistTable: config.courseId === 'bayes_test'
   });
 
   sections.forEach((sec, sIdx) => {
-    const headingText = formatSectionHeading(sIdx, sec.typeName, sec.items);
+    const headingText = formatSectionHeading(sIdx, sec.typeName, sec.items, config.examLanguage || 'zh');
     blocks.push({
       kind: 'section',
       keepWithNext: true,
@@ -185,58 +231,119 @@ function buildLayoutBlocks(config, sections, showAnswers) {
     });
 
     sec.items.forEach((item, qIdx) => {
-      const stemHtml = renderMathHTML(item.question.stem);
+      const q = item.question;
+      const app = q.appendix;
+      const appRefNote = app && app.key && appendixByKey.has(app.key)
+        ? `<div class="exam-app-ref-note"><em>(Refer to Appendix ${appendixByKey.get(app.key).letter} at the end of this examination paper.)</em></div>`
+        : '';
+
+      const stemChunks = splitRichChunks(q.stem || '');
       const blankSpacing = !showAnswers
         ? (sec.typeName === '简答题' ? 'exam-q-compact' : 'exam-q-spacious')
         : 'exam-q-with-answer';
 
-      blocks.push({
-        kind: 'question',
-        html: `
-          <div class="exam-q-item ${blankSpacing}">
-            <span class="exam-q-num">${qIdx + 1}.</span>
-            <div class="exam-q-body">${stemHtml}</div>
-          </div>
-        `
+      stemChunks.forEach((sc, cIdx) => {
+        const isFirst = cIdx === 0;
+        const isLast = cIdx === stemChunks.length - 1;
+        const scoreTag = isFirst && isEn ? `<span class="exam-q-marks">[${item.score} marks]</span> ` : '';
+        blocks.push({
+          kind: 'question',
+          html: `
+            <div class="exam-q-item ${isLast ? blankSpacing : 'exam-q-cont'}">
+              <span class="exam-q-num">${isFirst ? `${qIdx + 1}.` : ''}</span>
+              <div class="exam-q-body">${scoreTag}${renderMathHTML(sc)}${isLast ? appRefNote : ''}</div>
+            </div>
+          `
+        });
+      });
+
+      // Stem figures (plots directly part of the question, e.g. ACF / scatter / PPC 4-panel)
+      const stemFigs = (q.figures || []).filter(f => f.role === 'stem' && f.data_url);
+      stemFigs.forEach(fig => {
+        blocks.push({
+          kind: 'figure',
+          html: renderExamFigureHTML(fig, false)
+        });
       });
 
       if (showAnswers) {
-        // Split long multi-paragraph answers into clean chunks so huge proofs paginate smoothly
-        const rawAns = String(item.question.answer || '').trim();
-        const chunks = splitAnswerChunks(rawAns);
+        const rawAns = String(q.answer || '').trim();
+        const chunks = splitRichChunks(rawAns);
+        const ansPrefix = isEn ? '[Solution]' : '【参考答案】';
+
         chunks.forEach((chunk, cIdx) => {
           const chunkHtml = renderMathHTML(chunk);
           const isFirst = cIdx === 0;
           const isLast = cIdx === chunks.length - 1;
-          const noteHtml = isLast && item.question.answer_note
-            ? `<div class="exam-ans-note">${renderMathHTML(item.question.answer_note)}</div>`
+          const noteHtml = isLast && q.answer_note
+            ? `<div class="exam-ans-note">${renderMathHTML(q.answer_note)}</div>`
             : '';
           blocks.push({
             kind: 'answer',
             html: `
               <div class="exam-ans-block ${isFirst ? '' : 'exam-ans-cont'}">
                 <div class="exam-ans-content">
-                  ${isFirst ? '<strong class="exam-ans-prefix">【参考答案】</strong>' : ''}${chunkHtml}
+                  ${isFirst ? `<strong class="exam-ans-prefix">${ansPrefix}</strong> ` : ''}${chunkHtml}
                 </div>
                 ${noteHtml}
               </div>
             `
           });
         });
+
+        const ansFigs = (q.figures || []).filter(f => f.role === 'answer' && f.data_url);
+        ansFigs.forEach(fig => {
+          blocks.push({
+            kind: 'figure',
+            html: renderExamFigureHTML(fig, true)
+          });
+        });
       }
     });
   });
+
+  // Collect and place all Appendices cleanly at the VERY END of the exam paper!
+  if (appendices.length > 0) {
+    appendices.forEach((app, aIdx) => {
+      const cleanTitle = String(app.title_en || app.title_zh || '').replace(/^Appendix\s*[A-Z]?\s*[:：]\s*/i, '').trim();
+      const appTitle = `Appendix ${app.letter}: ${cleanTitle}`;
+      blocks.push({
+        kind: 'appendix-heading',
+        forcePageBreak: aIdx === 0,
+        keepWithNext: true,
+        html: `<div class="exam-sec-heading exam-appendix-heading">${escapeHtml(appTitle)}</div>`
+      });
+
+      const appContent = String(app.content_en || app.content_zh || '').trim();
+      if (appContent) {
+        const appChunks = splitRichChunks(appContent);
+        appChunks.forEach(chunk => {
+          blocks.push({
+            kind: 'appendix-body',
+            html: `<div class="exam-appendix-body">${renderMathHTML(chunk)}</div>`
+          });
+        });
+      }
+
+      if (Array.isArray(app.figures)) {
+        app.figures.forEach(fig => {
+          if (fig.data_url) {
+            blocks.push({
+              kind: 'appendix-fig',
+              html: renderExamFigureHTML(fig, false)
+            });
+          }
+        });
+      }
+    });
+  }
 
   return blocks;
 }
 
 /**
  * Measure rendered blocks accurately inside an offscreen A4 container and pack into A4 sheets.
- * @param {HTMLElement} container - Target DOM element to receive `.a4-sheet` pages
- * @param {object} config - Paper header config
- * @param {Array} sections - Grouped sections
- * @param {boolean} showAnswers - Whether to render blue answers
- * @returns {number} Total page count
+ * Waits synchronously for any inline base64 images (already instant in DOM) or uses safe fallback height.
  */
 export function renderPaginatedExam(container, config, sections, showAnswers = false) {
   container.innerHTML = '';
@@ -268,21 +375,32 @@ export function renderPaginatedExam(container, config, sections, showAnswers = f
     wrap.className = 'exam-block-wrap';
     wrap.innerHTML = blk.html;
     measureArea.appendChild(wrap);
-    const rect = wrap.getBoundingClientRect();
-    return { ...blk, height: rect.height };
+    let h = wrap.getBoundingClientRect().height;
+    // Safeguard if an inline base64 image hasn't decoded dimensions synchronously yet
+    if (blk.kind === 'figure' || blk.kind === 'appendix-fig') {
+      h = Math.max(h, 210);
+    }
+    return { ...blk, height: h };
   });
 
   document.body.removeChild(stage);
 
-  // Pack blocks into pages respecting keepWithNext for section headings
+  // Pack blocks into pages respecting forcePageBreak & keepWithNext
   const pages = [];
   let currentPage = [];
   let currentHeight = 0;
-  const maxPageH = usableHeightPx - 6; // small safety buffer
+  const maxPageH = usableHeightPx - 6;
 
   for (let i = 0; i < measured.length; i++) {
     const blk = measured[i];
     const nextBlk = measured[i + 1];
+
+    if (blk.forcePageBreak && currentPage.length > 0) {
+      pages.push(currentPage);
+      currentPage = [];
+      currentHeight = 0;
+    }
+
     const needed = blk.keepWithNext && nextBlk
       ? blk.height + Math.min(nextBlk.height, 140)
       : blk.height;
@@ -302,7 +420,6 @@ export function renderPaginatedExam(container, config, sections, showAnswers = f
 
   const totalPages = pages.length;
 
-  // Render final exact A4 pages
   pages.forEach((pageBlocks, idx) => {
     const pageNum = idx + 1;
     const sheet = document.createElement('div');

@@ -1,35 +1,38 @@
 /**
- * Hybrid Cloud (Supabase PostgreSQL) + LocalStorage-cached study state manager:
- * - Wrong / hard questions bank (错题库) with timestamps
+ * Hybrid Cloud (Supabase PostgreSQL) + LocalStorage-cached multi-course study state manager:
+ * - Wrong / hard questions bank (错题库) with timestamps (keyed by globally unique question ID)
  * - Mastered questions tracking (已掌握)
  * - Personal notes per question (个人笔记)
- * - Active Exam Paper Builder state (组卷篮 + 卷头配置)
- * - Auto-incrementing mock exam counter (模拟试卷（一）、（二）、（三）...)
- * - Saved mock exams history (历史组卷记录)
- *
- * Syncs automatically to `public.user_study_state` per signed-in @stu.ouc.edu.cn account!
+ * - Per-course Exam Paper Builder state (组卷篮 + 卷头配置 + 历史组卷记录)
+ *   - Default course ('pde') stays in top-level fields for 100% backward compatibility
+ *   - Additional courses (e.g. 'bayes_test') store their builder state inside `courseStates[courseId]`
  */
 
-import { toChineseNumber } from './latexGenerator.js';
-import { fetchCloudStudyState, saveCloudStudyState } from './supabaseClient.js';
+import { toChineseNumber } from './latexGenerator.js?v=20261227d';
+import { fetchCloudStudyState, saveCloudStudyState } from './supabaseClient.js?v=20261227d';
 
 const STORAGE_PREFIX = 'ouc_pde_qbank_state_v2_';
 const LEGACY_STORAGE_KEY = 'ouc_pde_qbank_state_v1';
 
-export function makeDefaultHeader(seqNum = 1) {
+export function makeDefaultHeader(seqNum = 1, courseMeta = null) {
   const cn = toChineseNumber(seqNum);
+  const cfg = courseMeta?.default_exam_config || {};
+  const isEn = courseMeta?.exam_language === 'en';
+  const subject = cfg.subject || '数学物理方程';
   return {
     seqNum,
-    title: `中国海洋大学全日制本科课程期末考试模拟试卷（${cn}）`,
-    year: '2026',
-    semester: '秋',
-    subject: '数学物理方程',
-    college: '海德学院',
+    title: isEn
+      ? `中国海洋大学全日制本科课程期末考试模拟试卷（${cn}）`
+      : `中国海洋大学全日制本科课程期末考试模拟试卷（${cn}）`,
+    year: cfg.year || '2026',
+    semester: cfg.semester || '秋',
+    subject,
+    college: cfg.college || '海德学院',
     paperType: `模拟（${cn}）`,
-    author: '方钟波',
-    reviewer: '',
-    stationery: '无',
-    answerBadge: true
+    author: cfg.author || '方钟波',
+    reviewer: cfg.reviewer || '',
+    stationery: cfg.stationery || '无',
+    answerBadge: cfg.answerBadge !== false
   };
 }
 
@@ -41,7 +44,8 @@ function defaultState() {
     paperCounter: 1,
     paperConfig: makeDefaultHeader(1),
     paperItems: [],
-    savedPapers: []
+    savedPapers: [],
+    courseStates: {}
   };
 }
 
@@ -49,6 +53,7 @@ function mergeWithDefaults(partial) {
   const base = defaultState();
   const counter = Number(partial?.paperCounter || partial?.paper_counter || 1);
   const rawCfg = partial?.paperConfig || partial?.paper_config || {};
+  const rawCourseStates = partial?.courseStates || partial?.course_states || {};
   return {
     wrongMap: partial?.wrongMap || partial?.wrong_map || base.wrongMap,
     masteredMap: partial?.masteredMap || partial?.mastered_map || base.masteredMap,
@@ -63,23 +68,16 @@ function mergeWithDefaults(partial) {
       : [],
     savedPapers: Array.isArray(partial?.savedPapers || partial?.saved_papers)
       ? (partial?.savedPapers || partial?.saved_papers)
-      : []
+      : [],
+    courseStates: rawCourseStates && typeof rawCourseStates === 'object' ? rawCourseStates : {}
   };
-}
-
-function hasAnyUserData(s) {
-  return (
-    Object.keys(s.wrongMap || {}).length > 0 ||
-    Object.keys(s.masteredMap || {}).length > 0 ||
-    Object.keys(s.notesMap || {}).length > 0 ||
-    (s.paperItems || []).length > 0 ||
-    (s.savedPapers || []).length > 0
-  );
 }
 
 class StudyStore {
   constructor() {
     this.userId = null;
+    this.activeCourseId = 'pde';
+    this.activeCourseMeta = null;
     this.state = defaultState();
     this.listeners = new Set();
     this.syncListeners = new Set();
@@ -102,11 +100,52 @@ class StudyStore {
   }
 
   /**
-   * Bind store to signed-in Supabase user and hydrate from cloud (merging any legacy local cache on first login).
+   * Switch active course context for per-course exam builder state.
+   */
+  setActiveCourse(courseMeta) {
+    const cid = courseMeta?.course_id || 'pde';
+    this.activeCourseId = cid;
+    this.activeCourseMeta = courseMeta || null;
+    if (cid !== 'pde') {
+      if (!this.state.courseStates || typeof this.state.courseStates !== 'object') {
+        this.state.courseStates = {};
+      }
+      if (!this.state.courseStates[cid]) {
+        this.state.courseStates[cid] = {
+          paperCounter: 1,
+          paperConfig: makeDefaultHeader(1, courseMeta),
+          paperItems: [],
+          savedPapers: []
+        };
+      }
+    }
+    this.listeners.forEach(fn => fn(this.state));
+  }
+
+  /**
+   * Return the active course's paper-builder slice ({ paperCounter, paperConfig, paperItems, savedPapers }).
+   */
+  getCourseBuilderState() {
+    if (this.activeCourseId === 'pde') {
+      return this.state;
+    }
+    if (!this.state.courseStates) this.state.courseStates = {};
+    if (!this.state.courseStates[this.activeCourseId]) {
+      this.state.courseStates[this.activeCourseId] = {
+        paperCounter: 1,
+        paperConfig: makeDefaultHeader(1, this.activeCourseMeta),
+        paperItems: [],
+        savedPapers: []
+      };
+    }
+    return this.state.courseStates[this.activeCourseId];
+  }
+
+  /**
+   * Bind store to signed-in Supabase user and hydrate from cloud.
    */
   async bindUser(userId) {
     this.userId = userId;
-    // Load local cache first for snappy render
     const localCached = this._readLocal(this._storageKey()) || this._readLocal(LEGACY_STORAGE_KEY);
     if (localCached) {
       this.state = mergeWithDefaults(localCached);
@@ -128,12 +167,7 @@ class StudyStore {
         this._writeLocal();
         this._emitSync('synced');
       } else {
-        // First time this account logs in: push local progress (if any) or initialize cloud row
-        if (hasAnyUserData(this.state)) {
-          await saveCloudStudyState(userId, this.state);
-        } else {
-          await saveCloudStudyState(userId, this.state);
-        }
+        await saveCloudStudyState(userId, this.state);
         this._writeLocal();
         this._emitSync('synced');
       }
@@ -148,6 +182,8 @@ class StudyStore {
   unbindUser() {
     clearTimeout(this._syncTimer);
     this.userId = null;
+    this.activeCourseId = 'pde';
+    this.activeCourseMeta = null;
     this.state = defaultState();
     this._emitSync('idle');
     this.listeners.forEach(fn => fn(this.state));
@@ -252,19 +288,36 @@ class StudyStore {
     this._save();
   }
 
-  // --- Exam Paper Basket (组卷篮) ---
+  // --- Per-Course Exam Paper Basket (组卷篮) ---
+  getPaperItems() {
+    return this.getCourseBuilderState().paperItems || [];
+  }
+
+  getPaperConfig() {
+    return this.getCourseBuilderState().paperConfig;
+  }
+
+  getPaperCounter() {
+    return this.getCourseBuilderState().paperCounter || 1;
+  }
+
+  getSavedPapers() {
+    return this.getCourseBuilderState().savedPapers || [];
+  }
+
   isInPaper(id) {
-    return this.state.paperItems.some(it => it.id === id);
+    return this.getPaperItems().some(it => it.id === id);
   }
 
   toggleInPaper(question) {
-    const idx = this.state.paperItems.findIndex(it => it.id === question.id);
+    const cs = this.getCourseBuilderState();
+    const idx = cs.paperItems.findIndex(it => it.id === question.id);
     if (idx >= 0) {
-      this.state.paperItems.splice(idx, 1);
+      cs.paperItems.splice(idx, 1);
       this._save();
       return false;
     } else {
-      this.state.paperItems.push({
+      cs.paperItems.push({
         id: question.id,
         score: Number(question.score) || this._defaultScoreForType(question.question_type),
         typeName: question.question_type || '解答题'
@@ -276,11 +329,12 @@ class StudyStore {
 
   _defaultScoreForType(t) {
     const map = { '简答题': 3, '填空题': 3, '选择题': 3, '解答题': 6, '计算题': 10, '证明题': 10, '综合题': 10 };
-    return map[t] || 10;
+    return map[t] || 15;
   }
 
   setPaperItems(items) {
-    this.state.paperItems = items.map(it => ({
+    const cs = this.getCourseBuilderState();
+    cs.paperItems = items.map(it => ({
       id: it.id,
       score: Number(it.score) || 10,
       typeName: it.typeName || '解答题'
@@ -289,12 +343,14 @@ class StudyStore {
   }
 
   removeFromPaper(id) {
-    this.state.paperItems = this.state.paperItems.filter(it => it.id !== id);
+    const cs = this.getCourseBuilderState();
+    cs.paperItems = cs.paperItems.filter(it => it.id !== id);
     this._save();
   }
 
   updatePaperItemScore(id, score) {
-    const item = this.state.paperItems.find(it => it.id === id);
+    const cs = this.getCourseBuilderState();
+    const item = cs.paperItems.find(it => it.id === id);
     if (item) {
       item.score = Math.max(1, Number(score) || 1);
       this._save();
@@ -302,71 +358,78 @@ class StudyStore {
   }
 
   movePaperItem(id, direction) {
-    const item = this.state.paperItems.find(it => it.id === id);
+    const cs = this.getCourseBuilderState();
+    const item = cs.paperItems.find(it => it.id === id);
     if (!item) return;
     const sameTypeIndices = [];
-    this.state.paperItems.forEach((it, idx) => {
+    cs.paperItems.forEach((it, idx) => {
       if (it.typeName === item.typeName) sameTypeIndices.push(idx);
     });
-    const pos = sameTypeIndices.findIndex(idx => this.state.paperItems[idx].id === id);
+    const pos = sameTypeIndices.findIndex(idx => cs.paperItems[idx].id === id);
     const targetPos = pos + direction;
     if (targetPos < 0 || targetPos >= sameTypeIndices.length) return;
     const iA = sameTypeIndices[pos];
     const iB = sameTypeIndices[targetPos];
-    const tmp = this.state.paperItems[iA];
-    this.state.paperItems[iA] = this.state.paperItems[iB];
-    this.state.paperItems[iB] = tmp;
+    const tmp = cs.paperItems[iA];
+    cs.paperItems[iA] = cs.paperItems[iB];
+    cs.paperItems[iB] = tmp;
     this._save();
   }
 
   replacePaperItem(oldId, newQuestion) {
-    const idx = this.state.paperItems.findIndex(it => it.id === oldId);
+    const cs = this.getCourseBuilderState();
+    const idx = cs.paperItems.findIndex(it => it.id === oldId);
     if (idx < 0) return;
-    this.state.paperItems[idx] = {
+    cs.paperItems[idx] = {
       id: newQuestion.id,
-      score: this.state.paperItems[idx].score,
-      typeName: this.state.paperItems[idx].typeName
+      score: cs.paperItems[idx].score,
+      typeName: cs.paperItems[idx].typeName
     };
     this._save();
   }
 
   clearPaper() {
-    this.state.paperItems = [];
+    const cs = this.getCourseBuilderState();
+    cs.paperItems = [];
     this._save();
   }
 
   updatePaperConfig(patch) {
-    this.state.paperConfig = { ...this.state.paperConfig, ...patch };
+    const cs = this.getCourseBuilderState();
+    cs.paperConfig = { ...cs.paperConfig, ...patch };
     this._save();
   }
 
   saveCurrentPaperAndAdvance() {
-    if (!this.state.paperItems.length) return null;
+    const cs = this.getCourseBuilderState();
+    if (!cs.paperItems.length) return null;
     const record = {
       uid: `paper_${Date.now()}`,
-      seqNum: this.state.paperConfig.seqNum || this.state.paperCounter,
+      seqNum: cs.paperConfig.seqNum || cs.paperCounter,
       createdAt: Date.now(),
-      config: { ...this.state.paperConfig },
-      items: this.state.paperItems.map(x => ({ ...x }))
+      config: { ...cs.paperConfig },
+      items: cs.paperItems.map(x => ({ ...x }))
     };
-    this.state.savedPapers.unshift(record);
-    const nextNum = Math.max(this.state.paperCounter, record.seqNum) + 1;
-    this.state.paperCounter = nextNum;
+    cs.savedPapers.unshift(record);
+    const nextNum = Math.max(cs.paperCounter, record.seqNum) + 1;
+    cs.paperCounter = nextNum;
     this._save();
     return record;
   }
 
   loadSavedPaper(uid) {
-    const rec = this.state.savedPapers.find(p => p.uid === uid);
+    const cs = this.getCourseBuilderState();
+    const rec = cs.savedPapers.find(p => p.uid === uid);
     if (!rec) return false;
-    this.state.paperConfig = { ...rec.config };
-    this.state.paperItems = rec.items.map(x => ({ ...x }));
+    cs.paperConfig = { ...rec.config };
+    cs.paperItems = rec.items.map(x => ({ ...x }));
     this._save();
     return true;
   }
 
   deleteSavedPaper(uid) {
-    this.state.savedPapers = this.state.savedPapers.filter(p => p.uid !== uid);
+    const cs = this.getCourseBuilderState();
+    cs.savedPapers = cs.savedPapers.filter(p => p.uid !== uid);
     this._save();
   }
 

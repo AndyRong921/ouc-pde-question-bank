@@ -1,6 +1,8 @@
 /**
  * Supabase client, @stu.ouc.edu.cn email verification helpers,
- * RLS-protected question bank loader, and per-user cloud sync API.
+ * multi-course catalog loader, RLS-protected open-course cache (IndexedDB),
+ * session-only password-gated course loader (via `course-gate` Edge Function, volatile RAM only),
+ * and per-user cloud sync API.
  */
 
 export const SUPABASE_URL = 'https://qqbmjyumhixogbbandzc.supabase.co';
@@ -11,6 +13,18 @@ const OUC_EMAIL_REGEX = /^[a-z0-9._%+-]+@stu\.ouc\.edu\.cn$/i;
 const REMEMBER_PREF_KEY = 'ouc_pde_keep_signed_in';
 
 let _client = null;
+
+// Strictly in-memory store for password-gated courses (NEVER persisted to IndexedDB/localStorage/sessionStorage!)
+// Wiped automatically on page reload or sign-out so password must be re-entered each session.
+const _unlockedCourseMemory = new Map(); // courseId -> { password, course, papers, topWrong, version }
+
+export function getUnlockedCourseFromMemory(courseId) {
+  return _unlockedCourseMemory.get(courseId) || null;
+}
+
+export function clearUnlockedCourseMemory() {
+  _unlockedCourseMemory.clear();
+}
 
 /**
  * Returns whether "Keep signed in" is enabled (defaults to true).
@@ -35,9 +49,7 @@ export function setKeepSignedInPref(enabled) {
 /**
  * Dynamic auth storage adapter:
  * - When "Keep signed in" is checked (default): persists refresh session in localStorage
- *   so the student stays logged in across browser/phone restarts automatically.
- * - When unchecked (e.g. library/shared PC): stores session in sessionStorage only,
- *   automatically clearing when the browser tab closes.
+ * - When unchecked (e.g. library/shared PC): stores session in sessionStorage only
  */
 const dynamicAuthStorage = {
   getItem(key) {
@@ -135,12 +147,16 @@ export function formatAuthError(err) {
 }
 
 /**
- * Tiny zero-dependency IndexedDB key-value helper for caching the 402-question bank
+ * Zero-dependency IndexedDB key-value helper for caching OPEN courses (e.g. PDE)
  * without hitting localStorage's 5 MB quota on iOS Safari.
+ * Password-gated courses NEVER touch IndexedDB.
  */
 const CACHE_DB_NAME = 'ouc_pde_bank_cache_db';
 const CACHE_STORE_NAME = 'kv';
-const BANK_CACHE_KEY = 'question_bank_v1';
+
+function cacheKeyForCourse(courseId) {
+  return courseId === 'pde' ? 'question_bank_v1' : `question_bank_v1_${courseId}`;
+}
 
 function openCacheDB() {
   return new Promise((resolve, reject) => {
@@ -157,12 +173,12 @@ function openCacheDB() {
   });
 }
 
-async function readBankCache() {
+async function readBankCache(courseId = 'pde') {
   try {
     const db = await openCacheDB();
     return await new Promise((resolve, reject) => {
       const tx = db.transaction(CACHE_STORE_NAME, 'readonly');
-      const req = tx.objectStore(CACHE_STORE_NAME).get(BANK_CACHE_KEY);
+      const req = tx.objectStore(CACHE_STORE_NAME).get(cacheKeyForCourse(courseId));
       req.onsuccess = () => resolve(req.result || null);
       req.onerror = () => reject(req.error);
     });
@@ -171,12 +187,12 @@ async function readBankCache() {
   }
 }
 
-async function writeBankCache(entry) {
+async function writeBankCache(courseId, entry) {
   try {
     const db = await openCacheDB();
     await new Promise((resolve, reject) => {
       const tx = db.transaction(CACHE_STORE_NAME, 'readwrite');
-      tx.objectStore(CACHE_STORE_NAME).put(entry, BANK_CACHE_KEY);
+      tx.objectStore(CACHE_STORE_NAME).put(entry, cacheKeyForCourse(courseId));
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -185,12 +201,12 @@ async function writeBankCache(entry) {
   }
 }
 
-export async function clearBankCache() {
+export async function clearBankCache(courseId = 'pde') {
   try {
     const db = await openCacheDB();
     await new Promise((resolve, reject) => {
       const tx = db.transaction(CACHE_STORE_NAME, 'readwrite');
-      tx.objectStore(CACHE_STORE_NAME).delete(BANK_CACHE_KEY);
+      tx.objectStore(CACHE_STORE_NAME).delete(cacheKeyForCourse(courseId));
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -199,33 +215,73 @@ export async function clearBankCache() {
   }
 }
 
+const FALLBACK_PDE_COURSE = {
+  course_id: 'pde',
+  name: '数学物理方程',
+  subtitle: '海德学院 · 2007–2024 全套真题 · 智能组卷与 LaTeX 排版',
+  is_default: true,
+  requires_password: false,
+  bilingual: false,
+  exam_language: 'zh',
+  default_exam_config: {
+    year: '2026',
+    semester: '秋',
+    subject: '数学物理方程',
+    college: '海德学院',
+    paperType: '模拟（一）',
+    author: '方钟波',
+    reviewer: '',
+    stationery: '无',
+    answerBadge: true
+  },
+  type_order: ['简答题', '解答题', '计算题', '证明题', '综合题'],
+  default_type_quotas: { '简答题': 3, '解答题': 5, '计算题': 2, '证明题': 2, '综合题': 2 },
+  sort_order: 1
+};
+
 /**
- * Fetch all exam papers and questions from RLS-protected Supabase tables
- * using lightweight version checking (`public.bank_meta`) + IndexedDB caching.
- * Saves >95% Supabase egress bandwidth while auto-refreshing immediately whenever
- * maintainers add or edit any paper/question.
+ * Fetch available courses list from `public.courses` (metadata only, zero secrets).
  */
-export async function fetchProtectedQuestionBank({ forceRefresh = false } = {}) {
+export async function fetchCourseCatalog() {
+  const sb = getSupabase();
+  const { data, error } = await sb
+    .from('courses')
+    .select('course_id, name, subtitle, is_default, requires_password, bilingual, exam_language, default_exam_config, type_order, default_type_quotas, sort_order')
+    .order('sort_order', { ascending: true });
+
+  if (error || !Array.isArray(data) || !data.length) {
+    console.warn('Course catalog fallback to default PDE:', error);
+    return [FALLBACK_PDE_COURSE];
+  }
+  return data;
+}
+
+/**
+ * Fetch an OPEN (requires_password = false) course's question bank from RLS-protected
+ * Supabase tables using lightweight `bank_meta` version check + IndexedDB caching.
+ */
+export async function fetchProtectedQuestionBank({ courseId = 'pde', forceRefresh = false } = {}) {
   const sb = getSupabase();
 
   // Step 1: Tiny ~100-byte version check (also enforces @stu.ouc.edu.cn RLS)
   let remoteVersion = null;
   try {
+    const metaId = courseId === 'pde' ? 'default' : courseId;
     const { data: meta, error: metaErr } = await sb
       .from('bank_meta')
       .select('version, paper_count, question_count')
-      .eq('id', 'default')
+      .eq('id', metaId)
       .maybeSingle();
     if (!metaErr && meta?.version) {
       remoteVersion = String(meta.version);
     }
   } catch {
-    // Fall back to direct full fetch if bank_meta check fails
+    // Fall back to direct full fetch
   }
 
   // Step 2: Serve straight from IndexedDB if version matches
   if (!forceRefresh && remoteVersion) {
-    const cached = await readBankCache();
+    const cached = await readBankCache(courseId);
     if (
       cached &&
       cached.version === remoteVersion &&
@@ -240,16 +296,18 @@ export async function fetchProtectedQuestionBank({ forceRefresh = false } = {}) 
     }
   }
 
-  // Step 3: Cache miss or bank updated -> fetch full bank cleanly
+  // Step 3: Cache miss or bank updated -> fetch full open course bank cleanly
   const [papersRes, questionsRes] = await Promise.all([
     sb
       .from('exam_papers')
-      .select('paper_id, year, semester, variant, college, paper_title, source_exam_file, source_answer_file')
+      .select('paper_id, course_id, year, semester, variant, college, paper_title, source_exam_file, source_answer_file')
+      .eq('course_id', courseId)
       .order('year', { ascending: false })
       .order('variant', { ascending: true }),
     sb
       .from('exam_questions')
-      .select('id, paper_id, section_index, section_label, raw_section_title, question_type, question_number, score, stem, answer, answer_source, answer_note, chapter, knowledge_points')
+      .select('id, paper_id, course_id, section_index, section_label, raw_section_title, question_type, question_number, score, stem, stem_zh, answer, answer_zh, answer_source, answer_note, chapter, knowledge_points, figures, appendix')
+      .eq('course_id', courseId)
       .order('paper_id', { ascending: false })
       .order('section_index', { ascending: true })
       .order('question_number', { ascending: true })
@@ -270,7 +328,7 @@ export async function fetchProtectedQuestionBank({ forceRefresh = false } = {}) 
 
   const papers = Array.from(byPaper.values());
   if (remoteVersion && papers.length > 0) {
-    await writeBankCache({ version: remoteVersion, papers, savedAt: Date.now() });
+    await writeBankCache(courseId, { version: remoteVersion, papers, savedAt: Date.now() });
   }
 
   return {
@@ -281,10 +339,80 @@ export async function fetchProtectedQuestionBank({ forceRefresh = false } = {}) 
 }
 
 /**
- * Fetch strictly anonymous campus-wide Top Wrong Questions leaderboard (O(1) indexed table).
+ * Unlock and load a password-gated course strictly via the server-side `course-gate`
+ * Edge Function. Data is held ONLY in volatile JS RAM (`_unlockedCourseMemory`) and
+ * never persisted to disk, so refreshing or signing out always re-locks the course.
  */
-export async function fetchTopWrongQuestions(limit = 20) {
+export async function unlockPasswordCourse(courseId, password) {
   const sb = getSupabase();
+  const { data: sessionData } = await sb.auth.getSession();
+  const accessToken = sessionData?.session?.access_token;
+  if (!accessToken) {
+    throw new Error('请先登录海大学生邮箱账号');
+  }
+
+  const res = await fetch(`${SUPABASE_URL}/functions/v1/course-gate`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: SUPABASE_PUBLISHABLE_KEY,
+      Authorization: `Bearer ${accessToken}`
+    },
+    body: JSON.stringify({
+      course_id: courseId,
+      password: String(password || ''),
+      action: 'unlock'
+    })
+  });
+
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || !body?.ok) {
+    throw new Error(body?.error || `课程解锁失败（HTTP ${res.status}）`);
+  }
+
+  const record = {
+    password: String(password || ''),
+    course: body.course,
+    papers: body.papers || [],
+    topWrong: body.topWrong || [],
+    version: body.version || null
+  };
+  _unlockedCourseMemory.set(courseId, record);
+  return record;
+}
+
+/**
+ * Fetch strictly anonymous campus-wide Top Wrong Questions leaderboard for the active course.
+ */
+export async function fetchTopWrongQuestions(limit = 20, courseId = 'pde', requiresPassword = false) {
+  const sb = getSupabase();
+
+  if (requiresPassword) {
+    const mem = _unlockedCourseMemory.get(courseId);
+    if (!mem) return [];
+    const { data: sessionData } = await sb.auth.getSession();
+    const accessToken = sessionData?.session?.access_token;
+    if (!accessToken) return [];
+
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/course-gate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: SUPABASE_PUBLISHABLE_KEY,
+        Authorization: `Bearer ${accessToken}`
+      },
+      body: JSON.stringify({
+        course_id: courseId,
+        password: mem.password,
+        action: 'top_wrong'
+      })
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body?.ok) throw new Error(body?.error || '榜单刷新失败');
+    mem.topWrong = body.topWrong || [];
+    return mem.topWrong.slice(0, limit);
+  }
+
   const { data, error } = await sb
     .from('question_wrong_stats')
     .select('question_id, wrong_count, updated_at')
@@ -304,7 +432,7 @@ export async function fetchCloudStudyState(userId) {
   const sb = getSupabase();
   const { data, error } = await sb
     .from('user_study_state')
-    .select('wrong_map, mastered_map, notes_map, paper_counter, paper_config, paper_items, saved_papers, updated_at')
+    .select('wrong_map, mastered_map, notes_map, paper_counter, paper_config, paper_items, saved_papers, course_states, updated_at')
     .eq('user_id', userId)
     .maybeSingle();
 
@@ -325,7 +453,8 @@ export async function saveCloudStudyState(userId, state) {
     paper_counter: Number(state.paperCounter) || 1,
     paper_config: state.paperConfig || {},
     paper_items: state.paperItems || [],
-    saved_papers: state.savedPapers || []
+    saved_papers: state.savedPapers || [],
+    course_states: state.courseStates || {}
   };
   const { error } = await sb
     .from('user_study_state')

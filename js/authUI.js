@@ -16,7 +16,7 @@ import {
   isValidOucEmail,
   normalizeOucEmail,
   setKeepSignedInPref
-} from './supabaseClient.js';
+} from './supabaseClient.js?v=20261227d';
 
 let authMode = 'register'; // 'register' | 'login' | 'otp'
 let pendingVerifyEmail = '';

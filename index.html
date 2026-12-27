@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0c2340" id="meta-theme-color">
-  <title>数学物理方程 · 历年真题库与智能组卷系统（中国海洋大学）</title>
+  <title>海德学院数学专业课程 · 历年真题库与智能组卷系统（中国海洋大学）</title>
   <script>
     // Apply saved Dark Mode immediately before first paint to prevent white flash
     (function(){
@@ -17,8 +17,8 @@
   </script>
   <!-- Local vendored KaTeX (falls back to jsDelivr CDN automatically if needed) -->
   <link rel="stylesheet" href="./assets/katex/katex.min.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css';">
-  <link rel="stylesheet" href="./css/style.css?v=20261227b">
-  <link rel="stylesheet" href="./css/exam-print.css?v=20261227b">
+  <link rel="stylesheet" href="./css/style.css?v=20261227d">
+  <link rel="stylesheet" href="./css/exam-print.css?v=20261227d">
 </head>
 <body>
   <!-- ================= OUC (@stu.ouc.edu.cn) AUTHENTICATION PORTAL ================= -->
@@ -27,14 +27,14 @@
     <div class="auth-shell">
       <div class="auth-hero">
         <div>
-          <span class="auth-univ-pill">🌊 中国海洋大学校内专属 · @stu.ouc.edu.cn</span>
-          <h1>《数学物理方程》<br>历年真题库与智能组卷系统</h1>
-          <p>本平台面向中国海洋大学在校同学开放，请使用学校学生邮箱（<code>@stu.ouc.edu.cn</code>）完成验证码注册后登录刷题，您的错题本、笔记与历史模拟试卷将自动云端多设备同步。</p>
+          <span class="auth-univ-pill">🌊 中国海洋大学海德学院专属 · @stu.ouc.edu.cn</span>
+          <h1>海德学院数学专业课程<br>历年真题库与智能组卷系统</h1>
+          <p>本平台面向中国海洋大学海德学院及在校同学开放，请使用学校学生邮箱（<code>@stu.ouc.edu.cn</code>）完成验证码注册后登录刷题，您的错题本、笔记与历史模拟试卷将自动云端多设备同步。</p>
           <ul class="auth-feature-list">
-            <li><span class="auth-feature-dot">📚</span><span>完整收录 2007–2024 秋季学期共 <strong>30 套真题 · 402 道题</strong>，全量补齐详尽 LaTeX 解析并勘误原参考答案笔误</span></li>
-            <li><span class="auth-feature-dot">🎯</span><span>支持按<strong>原卷大题题型</strong>与 <strong>6 大章节 24+ 知识点图谱</strong>分类专项刷题，标注历年高频考点</span></li>
-            <li><span class="auth-feature-dot">☁️</span><span><strong>错题库、掌握进度与个人笔记实时云端同步</strong>，电脑与平板无缝衔接</span></li>
-            <li><span class="auth-feature-dot">📄</span><span>支持按老师划的重点<strong>一键智能组卷</strong>，1:1 复刻 2023A 卷排版，一键导出空白试卷 PDF、蓝字答案 PDF 与 XeLaTeX 源码</span></li>
+            <li><span class="auth-feature-dot">📚</span><span>默认收录《数学物理方程》2007–2024 共 <strong>30 套真题 · 402 道题</strong>，并支持左上角一键切换更多海德学院数学专业课程（含中英双语外方课程）</span></li>
+            <li><span class="auth-feature-dot">🎯</span><span>支持按<strong>原卷大题题型</strong>与<strong>细粒度知识点图谱</strong>分类专项刷题，内置全校匿名高频错题榜 Top 20</span></li>
+            <li><span class="auth-feature-dot">☁️</span><span><strong>错题库、掌握进度与个人笔记实时云端同步</strong>，支持深色护眼模式与本地缓存秒开</span></li>
+            <li><span class="auth-feature-dot">📄</span><span>支持按老师划的重点<strong>一键智能组卷</strong>，1:1 复刻海大期末 A 卷排版，一键导出空白试卷 PDF、蓝字答案 PDF 与 XeLaTeX 源码</span></li>
           </ul>
         </div>
         <div class="auth-hero-foot">
@@ -154,8 +154,13 @@
         <div class="brand">
           <div class="brand-mark">∂</div>
           <div class="brand-text">
-            <h1>《数学物理方程》历年真题库</h1>
-            <span>中国海洋大学 · 2007–2024 全套真题 · 智能组卷与 LaTeX 排版</span>
+            <div class="brand-course-row">
+              <select id="course-switcher" class="course-switcher" aria-label="切换课程题库" title="切换海德学院课程题库">
+                <option value="pde">数学物理方程</option>
+              </select>
+              <span class="brand-course-tag" id="brand-course-tag">海德数学</span>
+            </div>
+            <span id="brand-course-subtitle">海德学院 · 2007–2024 全套真题 · 智能组卷与 LaTeX 排版</span>
           </div>
         </div>
 
@@ -287,6 +292,11 @@
                 <span id="active-filter-pills" style="display:flex;gap:6px;flex-wrap:wrap;"></span>
               </div>
               <div class="toolbar-right">
+                <div class="segmented hidden" id="bilingual-mode-switch" title="切换中英文双语显示模式">
+                  <button data-lang="en">EN</button>
+                  <button class="active" data-lang="both">双语</button>
+                  <button data-lang="zh">中文</button>
+                </div>
                 <div class="segmented" id="practice-mode-switch">
                   <button class="active" data-mode="list">列表刷题</button>
                   <button data-mode="focus">专注单题</button>
@@ -417,15 +427,15 @@
               </div>
               <div class="smart-kp-box" id="smart-kp-list"></div>
 
-              <div style="font-size:12px;color:var(--text-secondary);margin-bottom:5px;font-weight:600;">
+              <div style="font-size:12px;color:var(--text-secondary);margin-bottom:5px;font-weight:600;" id="smart-quota-hint">
                 各题型抽取题数（默认复刻 2023A：3 / 5 / 2 / 2 / 2 = 100分）：
               </div>
-              <div class="type-quota-grid">
-                <div class="quota-cell"><span>简答</span><input type="number" min="0" max="20" id="quota-简答题" value="3"></div>
-                <div class="quota-cell"><span>解答</span><input type="number" min="0" max="20" id="quota-解答题" value="5"></div>
-                <div class="quota-cell"><span>计算</span><input type="number" min="0" max="20" id="quota-计算题" value="2"></div>
-                <div class="quota-cell"><span>证明</span><input type="number" min="0" max="20" id="quota-证明题" value="2"></div>
-                <div class="quota-cell"><span>综合</span><input type="number" min="0" max="20" id="quota-综合题" value="2"></div>
+              <div class="type-quota-grid" id="type-quota-grid">
+                <div class="quota-cell"><span>简答</span><input type="number" min="0" max="20" data-quota-type="简答题" value="3"></div>
+                <div class="quota-cell"><span>解答</span><input type="number" min="0" max="20" data-quota-type="解答题" value="5"></div>
+                <div class="quota-cell"><span>计算</span><input type="number" min="0" max="20" data-quota-type="计算题" value="2"></div>
+                <div class="quota-cell"><span>证明</span><input type="number" min="0" max="20" data-quota-type="证明题" value="2"></div>
+                <div class="quota-cell"><span>综合</span><input type="number" min="0" max="20" data-quota-type="综合题" value="2"></div>
               </div>
 
               <label class="toggle-row">
@@ -433,7 +443,7 @@
                 <input type="checkbox" id="smart-prefer-wrong">
               </label>
               <label class="toggle-row">
-                <span>优先近 5 年真题（2020–2024）</span>
+                <span id="smart-prefer-recent-label">优先近 5 年真题（2020–2024）</span>
                 <input type="checkbox" id="smart-prefer-recent" checked>
               </label>
               <button class="btn btn-primary" id="btn-smart-generate" style="width:100%;margin-top:4px;padding:9px;">
@@ -562,6 +572,29 @@
     </div>
   </div>
 
+  <!-- Course Access Password Unlock Modal -->
+  <div class="modal-backdrop" id="modal-course-unlock">
+    <div class="modal-dialog" style="max-width:430px;">
+      <div class="modal-header">
+        <h3>🔒 解锁课程：<span id="unlock-course-name">测试</span></h3>
+        <button class="btn btn-sm" id="btn-cancel-course-unlock">取消</button>
+      </div>
+      <div class="modal-body">
+        <p style="margin-top:0;font-size:13px;color:var(--text-secondary);line-height:1.65;">
+          该课程题库当前处于小范围测试阶段，请输入指定访问密码后进入。为保障内容安全，解锁状态<strong>仅本次打开页面有效</strong>，刷新或退出后需重新输入密码。
+        </p>
+        <form id="form-course-unlock">
+          <div class="auth-form-group">
+            <label for="input-course-password">课程访问密码</label>
+            <input type="password" id="input-course-password" class="auth-input" placeholder="请输入指定密码" autocomplete="off" required>
+          </div>
+          <div id="course-unlock-error" class="auth-alert error hidden"></div>
+          <button type="submit" id="btn-submit-course-unlock" class="auth-submit-btn">验证密码并进入课程</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
   <!-- Password Recovery Modal -->
   <div class="modal-backdrop" id="modal-reset-password">
     <div class="modal-dialog" style="max-width:440px;">
@@ -594,6 +627,6 @@
   <!-- Local vendored KaTeX + Supabase JS SDK (with CDN fallback) -->
   <script src="./assets/katex/katex.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js';document.head.appendChild(s);"></script>
   <script src="./assets/supabase/supabase.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js';document.head.appendChild(s);"></script>
-  <script type="module" src="./js/app.js?v=20261227b"></script>
+  <script type="module" src="./js/app.js?v=20261227d"></script>
 </body>
 </html>

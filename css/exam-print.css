@@ -316,6 +316,123 @@
   opacity: 0.9;
 }
 
+.exam-q-cont {
+  margin-bottom: 3pt;
+}
+
+.exam-q-marks {
+  font-weight: 700;
+  font-size: 9.8pt;
+}
+
+.exam-app-ref-note {
+  margin-top: 4pt;
+  font-size: 9.6pt;
+  color: #333333;
+}
+
+.exam-fig-box {
+  text-align: center;
+  margin: 6pt 0 8pt 0;
+  padding-left: 10pt;
+}
+
+.exam-fig-img {
+  max-width: 88%;
+  max-height: 62mm;
+  object-fit: contain;
+  border: 0.5pt solid #d1d5db;
+  background: #ffffff;
+}
+
+.exam-fig-cap {
+  font-size: 8.8pt;
+  color: #374151;
+  margin-top: 2pt;
+}
+
+.exam-fig-answer .exam-fig-cap {
+  color: var(--exam-blue) !important;
+}
+
+.exam-appendix-heading {
+  border-bottom: 1pt solid #111111;
+  padding-bottom: 2pt;
+  margin-bottom: 6pt;
+}
+
+.exam-appendix-body {
+  font-size: 9.5pt;
+  line-height: 1.5;
+  margin-bottom: 5pt;
+}
+
+.a4-sheet .code-block-wrap {
+  margin: 4pt 0 6pt 0;
+  position: relative;
+}
+
+.a4-sheet .code-lang-tag {
+  display: none;
+}
+
+.a4-sheet .code-block {
+  margin: 0;
+  padding: 5pt 7pt;
+  background: #f8fafc !important;
+  border: 0.5pt solid #cbd5e1 !important;
+  border-radius: 3pt;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 8pt;
+  line-height: 1.38;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #111111 !important;
+}
+
+.a4-sheet .inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9pt;
+  background: #f1f5f9 !important;
+  color: #111111 !important;
+  padding: 0 2.5pt;
+  border-radius: 2pt;
+}
+
+.a4-sheet .md-table-wrap {
+  margin: 5pt 0;
+  overflow: visible;
+}
+
+.a4-sheet .md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 8.3pt;
+  line-height: 1.35;
+}
+
+.a4-sheet .md-table th,
+.a4-sheet .md-table td {
+  border: 0.5pt solid #333333;
+  padding: 3pt 4pt;
+  text-align: left;
+  color: #111111 !important;
+  background: #ffffff !important;
+}
+
+.a4-sheet .md-table th {
+  font-weight: 700;
+  background: #f3f4f6 !important;
+}
+
+.a4-sheet .md-subheading {
+  font-family: var(--exam-hei);
+  font-weight: 700;
+  font-size: 10pt;
+  margin: 5pt 0 2pt 0;
+  color: #111111 !important;
+}
+
 /* Page Footer matching 2023A: +-------------数学物理方程------- 第 1 页 共 2 页 + */
 .exam-page-footer {
   position: absolute;

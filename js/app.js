@@ -1,30 +1,56 @@
 /**
  * Main Application Controller for:
- * 中国海洋大学《数学物理方程》历年真题库与智能组卷系统
+ * 海德学院数学专业课程历年真题库与智能组卷系统（中国海洋大学）
+ *
+ * Features:
+ * - Multi-course architecture with top-left course switcher dropdown
+ *   - Default course: 数学物理方程 (open, IndexedDB versioned cache)
+ *   - Password-gated courses: e.g. 测试 (Bayesian, verified server-side via Edge Function, session-RAM only)
+ * - Bilingual EN / 中文 / 双语 switching for foreign-partner courses (both stems & solutions)
+ * - Inline figures & attached appendices during practice; auto-collected end-of-paper appendices during exam building
+ * - Dark Mode (preserving pure white A4 paper & blue answers), Cloud Sync, Campus Anonymous Top 20
  */
 
-import { generateXeLaTeX, toChineseNumber } from './latexGenerator.js';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js';
-import { store } from './store.js';
-import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js';
+import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261227d';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261227d';
+import { makeDefaultHeader, store } from './store.js?v=20261227d';
+import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261227d';
 import {
+  clearUnlockedCourseMemory,
+  fetchCourseCatalog,
   fetchProtectedQuestionBank,
   fetchTopWrongQuestions,
   getSupabase,
-  isValidOucEmail
-} from './supabaseClient.js';
+  getUnlockedCourseFromMemory,
+  isValidOucEmail,
+  unlockPasswordCourse
+} from './supabaseClient.js?v=20261227d';
 import {
   initAuthUI,
   openPasswordResetModal,
   showAuthChecking,
   showAuthPortal,
   showMainAppShell
-} from './authUI.js';
+} from './authUI.js?v=20261227d';
 
 const LOCAL_LATEX_URL = 'http://127.0.0.1:8765';
 const PAGE_SIZE = 15;
 
 // ---- Global App Runtime State ----
+let COURSE_CATALOG = [];
+let ACTIVE_COURSE = {
+  course_id: 'pde',
+  name: '数学物理方程',
+  subtitle: '海德学院 · 2007–2024 全套真题 · 智能组卷与 LaTeX 排版',
+  is_default: true,
+  requires_password: false,
+  bilingual: false,
+  exam_language: 'zh',
+  type_order: TYPE_ORDER,
+  default_type_quotas: { '简答题': 3, '解答题': 5, '计算题': 2, '证明题': 2, '综合题': 2 }
+};
+let PENDING_UNLOCK_COURSE = null;
+
 let ALL_PAPERS = [];
 let ALL_QUESTIONS = [];
 let QUESTION_BY_ID = new Map();
@@ -33,10 +59,12 @@ let ALL_TYPES = [];
 
 let activeTab = 'practice';
 let knowledgeSubTab = 'map'; // 'map' | 'top-wrong' | 'top-freq'
-let campusTopWrong = null;   // null = not loaded yet, array = [{ question_id, wrong_count }]
+let campusTopWrong = null;
 let campusTopWrongLoading = false;
 let bankFromCache = false;
 let practiceMode = 'list'; // 'list' | 'focus'
+let bilingualMode = 'both'; // 'both' | 'en' | 'zh' (for bilingual courses)
+let cardLangOverrides = new Map(); // qid -> 'both' | 'en' | 'zh'
 let focusIndex = 0;
 let currentPage = 1;
 let revealedIds = new Set();
@@ -63,11 +91,24 @@ let eventsBound = false;
 let activeUserId = null;
 let bankLoaded = false;
 
+function getEffectiveCourseTypeOrder() {
+  return Array.isArray(ACTIVE_COURSE?.type_order) && ACTIVE_COURSE.type_order.length
+    ? ACTIVE_COURSE.type_order
+    : TYPE_ORDER;
+}
+
+function getEffectiveExamConfig() {
+  return {
+    ...store.getPaperConfig(),
+    examLanguage: ACTIVE_COURSE?.exam_language || 'zh',
+    courseId: ACTIVE_COURSE?.course_id || 'pde'
+  };
+}
+
 function computeEffectiveZoom() {
   if (previewZoom !== 'auto') return Number(previewZoom) || 0.85;
   const wrap = document.querySelector('.preview-canvas-wrap');
   const availW = (wrap ? wrap.clientWidth : window.innerWidth) - 24;
-  // A4 width at 96dpi is ~794px
   return Math.max(0.36, Math.min(1, availW / 794));
 }
 
@@ -78,7 +119,6 @@ function applyPreviewScale() {
   const scale = computeEffectiveZoom();
   inner.style.transform = `scale(${scale})`;
   inner.style.transformOrigin = 'top left';
-  // Center horizontally when scaled sheet fits within viewport; adjust height so no giant empty gap remains
   const sheet = inner.querySelector('.a4-sheet');
   if (sheet && wrap) {
     const scaledW = sheet.offsetWidth * scale;
@@ -166,11 +206,15 @@ function seededShuffle(arr, seed) {
 
 function stripLatexPreview(text, maxLen = 48) {
   const clean = String(text || '')
+    .replace(/```[\s\S]*?```/g, ' [Code] ')
     .replace(/\$\$[\s\S]*?\$\$/g, ' [公式] ')
     .replace(/\$([^$]+)\$/g, '$1')
     .replace(/\\varphi|\\phi/g, 'φ')
     .replace(/\\psi/g, 'ψ')
     .replace(/\\lambda/g, 'λ')
+    .replace(/\\theta/g, 'θ')
+    .replace(/\\mu/g, 'μ')
+    .replace(/\\sigma/g, 'σ')
     .replace(/\\Omega/g, 'Ω')
     .replace(/\\Gamma/g, 'Γ')
     .replace(/\\Delta/g, 'Δ')
@@ -239,17 +283,45 @@ async function checkLocalLatexServer() {
   }
 }
 
-// ---- Data Loading & Indexing (RLS-protected Supabase DB + Versioned IndexedDB Cache) ----
-async function loadQuestionBank({ forceRefresh = false } = {}) {
-  const data = await fetchProtectedQuestionBank({ forceRefresh });
-  bankFromCache = Boolean(data.fromCache);
-  ALL_PAPERS = (data.papers || []).slice().sort((a, b) => {
+// ---- Course Switcher & Indexing ----
+function renderCourseSwitcher() {
+  const sel = document.getElementById('course-switcher');
+  const subtitleEl = document.getElementById('brand-course-subtitle');
+  const tagEl = document.getElementById('brand-course-tag');
+  if (!sel) return;
+
+  sel.innerHTML = COURSE_CATALOG.map(c => {
+    const locked = c.requires_password && !getUnlockedCourseFromMemory(c.course_id);
+    const unlocked = c.requires_password && Boolean(getUnlockedCourseFromMemory(c.course_id));
+    const prefix = locked ? '🔒 ' : (unlocked ? '🔓 ' : '');
+    return `<option value="${escapeHtml(c.course_id)}">${prefix}${escapeHtml(c.name)}</option>`;
+  }).join('');
+
+  sel.value = ACTIVE_COURSE.course_id;
+  if (subtitleEl) subtitleEl.textContent = ACTIVE_COURSE.subtitle || '海德学院数学专业课程真题库';
+  if (tagEl) tagEl.textContent = ACTIVE_COURSE.bilingual ? '中英双语' : '海德数学';
+
+  // Show global bilingual toggle only for bilingual courses
+  const biWrap = document.getElementById('bilingual-mode-switch');
+  if (biWrap) {
+    biWrap.classList.toggle('hidden', !ACTIVE_COURSE.bilingual);
+  }
+}
+
+function indexLoadedPapers(papers, { fromCache = false, preloadedTopWrong = null } = {}) {
+  bankFromCache = Boolean(fromCache);
+  campusTopWrong = preloadedTopWrong;
+
+  ALL_PAPERS = (papers || []).slice().sort((a, b) => {
+    // For Bayesian courses, place Exams before Tutorials cleanly, then newest year first
+    const aIsTut = /tutorial/i.test(a.variant || '') || /tutorial/i.test(a.paper_id || '');
+    const bIsTut = /tutorial/i.test(b.variant || '') || /tutorial/i.test(b.paper_id || '');
+    if (aIsTut !== bIsTut) return aIsTut ? 1 : -1;
     if (b.year !== a.year) return b.year - a.year;
-    return String(a.variant).localeCompare(String(b.variant));
+    return String(a.variant || '').localeCompare(String(b.variant || ''), undefined, { numeric: true });
   });
 
   QUESTION_BY_ID = new Map();
-  // Flatten questions and attach paper metadata + duplicate frequency stats
   const flat = [];
   const freqMap = new Map();
   ALL_PAPERS.forEach(paper => {
@@ -278,8 +350,7 @@ async function loadQuestionBank({ forceRefresh = false } = {}) {
   });
   ALL_QUESTIONS = flat;
 
-  // Build Chapter -> Knowledge Point taxonomy tree preserving logical order
-  const chapterOrder = [
+  const pdeChapterOrder = [
     '绪论与方程分类与定解问题',
     '波动方程（双曲型方程）',
     '热传导方程（抛物型方程）',
@@ -300,9 +371,10 @@ async function loadQuestionBank({ forceRefresh = false } = {}) {
 
   CHAPTER_KP_TREE = Array.from(chMap.keys())
     .sort((a, b) => {
-      const ia = chapterOrder.indexOf(a);
-      const ib = chapterOrder.indexOf(b);
-      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      const ia = pdeChapterOrder.indexOf(a);
+      const ib = pdeChapterOrder.indexOf(b);
+      if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      return a.localeCompare(b, 'en', { numeric: true });
     })
     .map(ch => {
       const entry = chMap.get(ch);
@@ -312,7 +384,7 @@ async function loadQuestionBank({ forceRefresh = false } = {}) {
       return { chapter: ch, count: entry.count, kps };
     });
 
-  // Build question types sorted in exam order
+  const order = getEffectiveCourseTypeOrder();
   const typeCounts = new Map();
   ALL_QUESTIONS.forEach(q => {
     const t = q.question_type || '解答题';
@@ -320,11 +392,91 @@ async function loadQuestionBank({ forceRefresh = false } = {}) {
   });
   ALL_TYPES = Array.from(typeCounts.entries())
     .sort((a, b) => {
-      const ia = TYPE_ORDER.indexOf(a[0]);
-      const ib = TYPE_ORDER.indexOf(b[0]);
+      const ia = order.indexOf(a[0]);
+      const ib = order.indexOf(b[0]);
       return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
     })
     .map(([name, count]) => ({ name, count }));
+}
+
+async function activateCourse(courseMeta, { preloadedRecord = null, forceRefresh = false } = {}) {
+  ACTIVE_COURSE = courseMeta;
+  store.setActiveCourse(courseMeta);
+
+  // Reset per-view filters & expanded state cleanly when changing course
+  filterState = {
+    search: '', type: 'ALL', paper: 'ALL', status: 'ALL',
+    chapter: 'ALL', kp: 'ALL', dedupe: false, shuffle: false
+  };
+  wrongFilter = { chapter: 'ALL', type: 'ALL' };
+  smartSelectedKPs.clear();
+  revealedIds.clear();
+  cardLangOverrides.clear();
+  currentPage = 1;
+  focusIndex = 0;
+
+  const searchInput = document.getElementById('filter-search');
+  if (searchInput) searchInput.value = '';
+  const statusSel = document.getElementById('filter-status-select');
+  if (statusSel) statusSel.value = 'ALL';
+  const dedupeEl = document.getElementById('toggle-dedupe');
+  if (dedupeEl) dedupeEl.checked = false;
+  const shuffleEl = document.getElementById('toggle-shuffle');
+  if (shuffleEl) shuffleEl.checked = false;
+
+  if (preloadedRecord) {
+    indexLoadedPapers(preloadedRecord.papers, {
+      fromCache: false,
+      preloadedTopWrong: preloadedRecord.topWrong || []
+    });
+  } else if (courseMeta.requires_password) {
+    const mem = getUnlockedCourseFromMemory(courseMeta.course_id);
+    if (!mem) throw new Error('该课程需要输入访问密码解锁');
+    indexLoadedPapers(mem.papers, {
+      fromCache: false,
+      preloadedTopWrong: mem.topWrong || []
+    });
+  } else {
+    const data = await fetchProtectedQuestionBank({ courseId: courseMeta.course_id, forceRefresh });
+    indexLoadedPapers(data.papers, { fromCache: data.fromCache, preloadedTopWrong: null });
+  }
+
+  renderCourseSwitcher();
+  updateGlobalStats();
+  renderFilterSidebar();
+  renderBuilderCourseControls();
+  syncBuilderConfigInputs();
+  renderSmartKPCheckboxes();
+
+  // Refresh sync pill tooltip to reflect IndexedDB cache vs RAM-only protected course
+  const pill = document.getElementById('cloud-sync-pill');
+  if (pill && !pill.classList.contains('syncing') && !pill.classList.contains('error')) {
+    pill.title = courseMeta.requires_password
+      ? '个人进度已云端同步 · 受保护内测课程仅内存加载（刷新需重输密码）'
+      : (bankFromCache
+        ? '个人进度已云端同步 · 题库命中本地版本缓存（秒开省流量）'
+        : '错题库、笔记与历史模拟试卷已同步至你的海大邮箱账号');
+  }
+
+  switchTab(activeTab);
+}
+
+function openCourseUnlockModal(courseMeta) {
+  PENDING_UNLOCK_COURSE = courseMeta;
+  document.getElementById('unlock-course-name').textContent = courseMeta.name;
+  document.getElementById('input-course-password').value = '';
+  const errEl = document.getElementById('course-unlock-error');
+  errEl.textContent = '';
+  errEl.classList.add('hidden');
+  document.getElementById('modal-course-unlock').classList.add('open');
+  setTimeout(() => document.getElementById('input-course-password').focus(), 80);
+}
+
+function cancelCourseUnlockModal() {
+  PENDING_UNLOCK_COURSE = null;
+  document.getElementById('modal-course-unlock').classList.remove('open');
+  const sel = document.getElementById('course-switcher');
+  if (sel) sel.value = ACTIVE_COURSE.course_id;
 }
 
 // ---- Filtering Pipeline ----
@@ -334,6 +486,10 @@ function getFilteredQuestions() {
     if (filterState.type !== 'ALL' && q.question_type !== filterState.type) return false;
     if (filterState.paper === 'RECENT_5') {
       if (q.year < 2020) return false;
+    } else if (filterState.paper === 'ONLY_EXAMS') {
+      if (/tutorial/i.test(q.variant || '') || /tutorial/i.test(q.paper_id || '')) return false;
+    } else if (filterState.paper === 'ONLY_TUTORIALS') {
+      if (!/tutorial/i.test(q.variant || '') && !/tutorial/i.test(q.paper_id || '')) return false;
     } else if (filterState.paper !== 'ALL' && q.paper_id !== filterState.paper) {
       return false;
     }
@@ -347,7 +503,7 @@ function getFilteredQuestions() {
     if (filterState.status === 'OFFICIAL_FIXED' && q.answer_source !== 'official_fixed') return false;
 
     if (kw) {
-      const hay = `${q.paper_title} ${q.paper_id} ${q.question_type} ${q.chapter} ${(q.knowledge_points || []).join(' ')} ${q.stem} ${q.answer}`.toLowerCase();
+      const hay = `${q.paper_title} ${q.paper_id} ${q.question_type} ${q.chapter} ${(q.knowledge_points || []).join(' ')} ${q.stem} ${q.stem_zh || ''} ${q.answer} ${q.answer_zh || ''}`.toLowerCase();
       if (!hay.includes(kw)) return false;
     }
     return true;
@@ -369,11 +525,11 @@ function getFilteredQuestions() {
   return list;
 }
 
-// ---- Global Stats & Badges Update ----
+// ---- Global Stats & Badges Update (scoped to active course!) ----
 function updateGlobalStats() {
-  const wrongCount = store.getWrongIds().length;
-  const masteredCount = store.getMasteredCount();
-  const basketItems = store.state.paperItems;
+  const wrongCount = store.getWrongIds().filter(id => QUESTION_BY_ID.has(id)).length;
+  const masteredCount = ALL_QUESTIONS.filter(q => store.isMastered(q.id)).length;
+  const basketItems = store.getPaperItems().filter(it => QUESTION_BY_ID.has(it.id));
   const basketScore = basketItems.reduce((s, it) => s + (Number(it.score) || 0), 0);
 
   document.getElementById('badge-total').textContent = String(ALL_QUESTIONS.length);
@@ -388,8 +544,22 @@ function updateGlobalStats() {
 }
 
 // ---- Sidebar Filters Rendering ----
+function formatPaperOptionLabel(p) {
+  if (ACTIVE_COURSE.course_id === 'pde') {
+    return `${p.year} 秋季 ${p.variant}卷${p.college ? ' · ' + p.college : ''} (${p.questions.length}题)`;
+  }
+  const tag = /tutorial/i.test(p.variant || '') ? '📝' : '📄';
+  return `${tag} ${p.paper_title || p.paper_id} (${p.questions.length}题)`;
+}
+
+function formatPaperBadge(q) {
+  if (ACTIVE_COURSE.course_id === 'pde') {
+    return `${q.year} 秋季 ${q.variant}卷`;
+  }
+  return q.paper_title ? q.paper_title.split('·')[0].trim() : `${q.year} ${q.semester || ''} ${q.variant}`;
+}
+
 function renderFilterSidebar() {
-  // 1. Question Types
   const typeWrap = document.getElementById('filter-type-chips');
   let chipsHtml = `<button class="filter-chip ${filterState.type === 'ALL' ? 'active' : ''}" data-type="ALL">全部 <span class="chip-cnt">${ALL_QUESTIONS.length}</span></button>`;
   ALL_TYPES.forEach(t => {
@@ -397,18 +567,21 @@ function renderFilterSidebar() {
   });
   typeWrap.innerHTML = chipsHtml;
 
-  // 2. Papers Dropdown
   const paperSel = document.getElementById('filter-paper-select');
   const prevVal = filterState.paper;
+  const quickOpts = ACTIVE_COURSE.course_id === 'pde'
+    ? `<option value="RECENT_5">🔥 近 5 年真题（2020–2024）</option>`
+    : `<option value="ONLY_EXAMS">🔥 仅看历年期末 / 模拟真题</option>
+       <option value="ONLY_TUTORIALS">📝 仅看 Tutorial 习题课</option>`;
+
   paperSel.innerHTML = `
-    <option value="ALL">全部试卷（共 ${ALL_PAPERS.length} 套）</option>
-    <option value="RECENT_5">🔥 近 5 年真题（2020–2024）</option>
+    <option value="ALL">全部试卷 / 习题课（共 ${ALL_PAPERS.length} 套）</option>
+    ${quickOpts}
   ` + ALL_PAPERS.map(p =>
-    `<option value="${escapeHtml(p.paper_id)}">${escapeHtml(p.year)} 秋季 ${escapeHtml(p.variant)}卷${p.college ? ' · ' + escapeHtml(p.college) : ''} (${p.questions.length}题)</option>`
+    `<option value="${escapeHtml(p.paper_id)}">${escapeHtml(formatPaperOptionLabel(p))}</option>`
   ).join('');
   paperSel.value = prevVal;
 
-  // 3. Knowledge Point Tree
   const treeWrap = document.getElementById('filter-kp-tree');
   treeWrap.innerHTML = CHAPTER_KP_TREE.map(ch => {
     const chActive = filterState.chapter === ch.chapter && filterState.kp === 'ALL';
@@ -429,7 +602,6 @@ function renderFilterSidebar() {
     `;
   }).join('');
 
-  // Populate Wrong View filters too
   const wCh = document.getElementById('wrong-chapter-filter');
   wCh.innerHTML = `<option value="ALL">全部章节</option>` + CHAPTER_KP_TREE.map(c =>
     `<option value="${escapeHtml(c.chapter)}">${escapeHtml(c.chapter)}</option>`
@@ -443,6 +615,86 @@ function renderFilterSidebar() {
   wTy.value = wrongFilter.type;
 }
 
+// ---- Bilingual & Figure & Appendix Card Helpers ----
+function renderFiguresHTML(figures, role, langMode) {
+  const list = (figures || []).filter(f => (!role || f.role === role) && f.data_url);
+  if (!list.length) return '';
+  return `
+    <div class="q-figures-grid">
+      ${list.map(f => {
+        let cap = '';
+        if (langMode === 'zh') cap = f.caption_zh || f.caption_en || '';
+        else if (langMode === 'en') cap = f.caption_en || f.caption_zh || '';
+        else cap = [f.caption_en, f.caption_zh].filter(Boolean).join(' / ');
+        return `
+          <figure class="q-fig-card">
+            <img src="${f.data_url}" alt="${escapeHtml(cap)}" loading="lazy">
+            ${cap ? `<figcaption>${escapeHtml(cap)}</figcaption>` : ''}
+          </figure>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function renderBilingualTextHTML(enText, zhText, langMode, zhLabel = '中文翻译') {
+  if (!ACTIVE_COURSE.bilingual || !zhText) {
+    return renderMathHTML(enText);
+  }
+  if (langMode === 'en') {
+    return renderMathHTML(enText);
+  }
+  if (langMode === 'zh') {
+    return renderMathHTML(zhText);
+  }
+  return `
+    <div>${renderMathHTML(enText)}</div>
+    <div class="bilingual-zh-box">
+      <span class="bilingual-zh-label">${escapeHtml(zhLabel)}</span>
+      <div>${renderMathHTML(zhText)}</div>
+    </div>
+  `;
+}
+
+function renderAttachedAppendixHTML(app, langMode) {
+  if (!app || !app.key) return '';
+  const title = langMode === 'zh'
+    ? (app.title_zh || app.title_en || '配套附录')
+    : (langMode === 'en'
+      ? (app.title_en || app.title_zh || 'Appendix')
+      : `${app.title_en || ''}${app.title_zh ? ' · ' + app.title_zh : ''}`);
+
+  let bodyHtml = '';
+  if (langMode === 'zh' && app.content_zh) {
+    bodyHtml = renderMathHTML(app.content_zh);
+  } else if (langMode === 'en' || !app.content_zh || app.content_zh === app.content_en) {
+    bodyHtml = renderMathHTML(app.content_en || app.content_zh || '');
+  } else {
+    bodyHtml = `
+      <div>${renderMathHTML(app.content_en)}</div>
+      <details class="bilingual-zh-box">
+        <summary style="cursor:pointer;list-style:none;font-weight:700;"><span class="bilingual-zh-label">附录中文导读（点击展开）</span></summary>
+        <div style="margin-top:6px;">${renderMathHTML(app.content_zh)}</div>
+      </details>
+    `;
+  }
+
+  const figsHtml = renderFiguresHTML(app.figures || [], null, langMode);
+
+  return `
+    <details class="q-appendix-panel" open>
+      <summary class="q-appendix-summary">
+        <span>📎 配套附录：${escapeHtml(title)}</span>
+        <span class="q-appendix-hint-pill">组卷时自动归置卷末附录</span>
+      </summary>
+      <div class="q-appendix-body">
+        ${bodyHtml}
+        ${figsHtml}
+      </div>
+    </details>
+  `;
+}
+
 // ---- Single Question Card Renderer ----
 function buildQuestionCardHTML(q, displayIndex) {
   const isRevealed = revealedIds.has(q.id);
@@ -450,10 +702,11 @@ function buildQuestionCardHTML(q, displayIndex) {
   const isMastered = store.isMastered(q.id);
   const isInPaper = store.isInPaper(q.id);
   const note = store.getNote(q.id);
+  const langMode = cardLangOverrides.get(q.id) || bilingualMode;
 
   let sourceBadge = '';
   if (q.answer_source === 'ai_completed') {
-    sourceBadge = `<span class="badge badge-source-ai" title="原参考答案略写或仅标明见教材，已为您补全完整推导过程">✦ 已补全完整解答</span>`;
+    sourceBadge = `<span class="badge badge-source-ai" title="已补全/撰写完整严谨解答">✦ 已补全完整解答</span>`;
   } else if (q.answer_source === 'official_fixed') {
     sourceBadge = `<span class="badge badge-source-fixed" title="原参考答案存在笔误，已给出正确推导并附勘误说明">⚠ 已勘误原答案</span>`;
   }
@@ -466,20 +719,33 @@ function buildQuestionCardHTML(q, displayIndex) {
     .map(kp => `<span class="badge badge-kp" data-jump-kp="${escapeHtml(kp)}" title="点击按此知识点专项练习"># ${escapeHtml(kp)}</span>`)
     .join('');
 
-  const sectionLabel = q.section_label ? `${q.section_label}、` : '';
+  const sectionLabel = q.section_label ? `${q.section_label} · ` : '';
+
+  const cardLangSwitch = ACTIVE_COURSE.bilingual ? `
+    <div class="q-lang-mini" data-card-lang-for="${escapeHtml(q.id)}" title="切换本题中英文显示">
+      <button class="${langMode === 'en' ? 'active' : ''}" data-card-lang="en" data-id="${escapeHtml(q.id)}">EN</button>
+      <button class="${langMode === 'both' ? 'active' : ''}" data-card-lang="both" data-id="${escapeHtml(q.id)}">双语</button>
+      <button class="${langMode === 'zh' ? 'active' : ''}" data-card-lang="zh" data-id="${escapeHtml(q.id)}">中</button>
+    </div>
+  ` : '';
+
+  const stemFiguresHTML = renderFiguresHTML(q.figures, 'stem', langMode);
+  const appendixHTML = renderAttachedAppendixHTML(q.appendix, langMode);
 
   const answerSectionHTML = isRevealed ? `
     <div class="q-answer-panel">
       <div class="q-answer-header">
-        <span class="q-answer-title">📖 参考答案与完整解析</span>
+        <span class="q-answer-title">📖 参考答案与完整解析${ACTIVE_COURSE.bilingual ? ' / Solution' : ''}</span>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          ${cardLangSwitch}
           ${sourceBadge}
           <button class="btn btn-sm btn-wrong ${isWrong ? 'active' : ''}" data-act="wrong" data-id="${escapeHtml(q.id)}">
             ${isWrong ? '★ 已在错题库' : '☆ 觉得较难？加入错题库'}
           </button>
         </div>
       </div>
-      <div class="q-answer-body">${renderMathHTML(q.answer)}</div>
+      <div class="q-answer-body">${renderBilingualTextHTML(q.answer, q.answer_zh, langMode, '中文解析')}</div>
+      ${renderFiguresHTML(q.figures, 'answer', langMode)}
       ${q.answer_note ? `<div class="q-answer-note">💡 ${renderMathHTML(q.answer_note)}</div>` : ''}
       <div class="q-note-box">
         <div style="font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">✏️ 我的解题笔记（自动保存）</div>
@@ -492,16 +758,21 @@ function buildQuestionCardHTML(q, displayIndex) {
     <article class="q-card ${isWrong ? 'is-wrong' : ''} ${isMastered ? 'is-mastered' : ''}" data-qid="${escapeHtml(q.id)}">
       <div class="q-card-header">
         <div class="q-meta-badges">
-          <span class="badge badge-paper">${escapeHtml(q.year)} 秋季 ${escapeHtml(q.variant)}卷</span>
+          <span class="badge badge-paper">${escapeHtml(formatPaperBadge(q))}</span>
           <span class="badge badge-type">${escapeHtml(sectionLabel)}${escapeHtml(q.question_type)} · 第${q.question_number}题</span>
           ${q.score ? `<span class="badge badge-score">${q.score} 分</span>` : ''}
           ${freqBadge}
           ${kpBadges}
         </div>
-        <span style="font-size:12px;color:var(--text-muted);">#${displayIndex}</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+          ${cardLangSwitch}
+          <span style="font-size:12px;color:var(--text-muted);">#${displayIndex}</span>
+        </div>
       </div>
 
-      <div class="q-stem">${renderMathHTML(q.stem)}</div>
+      <div class="q-stem">${renderBilingualTextHTML(q.stem, q.stem_zh, langMode, '题目中文翻译')}</div>
+      ${stemFiguresHTML}
+      ${appendixHTML}
 
       <div class="q-actions-bar">
         <button class="btn btn-answer-reveal ${isRevealed ? 'open' : ''}" data-act="reveal" data-id="${escapeHtml(q.id)}">
@@ -531,10 +802,11 @@ function renderPracticeView() {
   const filtered = getFilteredQuestions();
   document.getElementById('filtered-count').textContent = String(filtered.length);
 
-  // Active filter pills
   const pills = [];
   if (filterState.type !== 'ALL') pills.push(`题型：${filterState.type}`);
   if (filterState.paper === 'RECENT_5') pills.push('近5年真题');
+  else if (filterState.paper === 'ONLY_EXAMS') pills.push('仅期末/模拟考');
+  else if (filterState.paper === 'ONLY_TUTORIALS') pills.push('仅 Tutorial');
   else if (filterState.paper !== 'ALL') pills.push(`试卷：${filterState.paper}`);
   if (filterState.chapter !== 'ALL') pills.push(`章节：${filterState.chapter}`);
   if (filterState.kp !== 'ALL') pills.push(`知识点：${filterState.kp}`);
@@ -542,7 +814,6 @@ function renderPracticeView() {
     .map(p => `<span class="badge badge-type">${escapeHtml(p)}</span>`)
     .join('');
 
-  // Update mobile filter trigger badge
   const mBadge = document.getElementById('mobile-filter-badge');
   const mApplyBtn = document.getElementById('btn-apply-mobile-filter');
   if (mBadge) {
@@ -640,7 +911,11 @@ async function loadCampusTopWrong(force = false) {
   campusTopWrongLoading = true;
   renderKnowledgeSection();
   try {
-    campusTopWrong = await fetchTopWrongQuestions(20);
+    campusTopWrong = await fetchTopWrongQuestions(
+      20,
+      ACTIVE_COURSE.course_id,
+      Boolean(ACTIVE_COURSE.requires_password)
+    );
   } catch (err) {
     console.warn('Failed to load campus top wrong questions:', err);
     campusTopWrong = [];
@@ -699,7 +974,7 @@ function renderKnowledgeSection() {
       lbPanel.innerHTML = `
         <div class="empty-state">
           <div class="spinner"></div>
-          <h3>正在汇总全校匿名高频错题榜...</h3>
+          <h3>正在汇总本课程匿名高频错题榜...</h3>
         </div>
       `;
       if (campusTopWrong === null && !campusTopWrongLoading) loadCampusTopWrong(false);
@@ -716,9 +991,8 @@ function renderKnowledgeSection() {
       lbPanel.innerHTML = `
         <div class="empty-state">
           <div style="font-size:40px;">🔥</div>
-          <h3>全校高频错题榜虚位以待</h3>
-          <p>该榜单完全匿名统计全校同学在「真题练习」中标为「☆ 加入错题库」的 Top 20 难题（绝不显示任何个人信息）。<br>现在快去刷题收藏你觉得难的题，或者先切到右侧 <strong>「📈 历年高频真题 Top 20」</strong> 刷历年反复考过的原题！</p>
-          <button class="btn btn-primary" id="btn-switch-top-freq" style="margin-top:8px;">查看历年高频真题 Top 20 →</button>
+          <h3>本课程高频错题榜虚位以待</h3>
+          <p>该榜单完全匿名统计同学们在「真题练习」中标为「☆ 加入错题库」的 Top 20 难题（绝不显示任何个人信息）。<br>快去刷题标记难题，或先查看知识点图谱进行专项练习！</p>
         </div>
       `;
       return;
@@ -727,7 +1001,7 @@ function renderKnowledgeSection() {
     const maxCnt = Math.max(1, validRows[0].wrong_count);
     lbPanel.innerHTML = `
       <div class="leaderboard-intro">
-        <span>🔥 <strong>全校匿名高频错题榜 Top ${validRows.length}</strong> · 实时汇总海大同学们最常加入错题库的难题，考前冲刺优先攻克！</span>
+        <span>🔥 <strong>${escapeHtml(ACTIVE_COURSE.name)} · 匿名高频错题榜 Top ${validRows.length}</strong> · 实时汇总同学们最常加入错题库的难题，考前冲刺优先攻克！</span>
         <span style="font-size:12px;color:var(--text-muted);">🔒 仅聚合匿名人数，严格保护个人隐私</span>
       </div>
       <div class="leaderboard-list">
@@ -751,10 +1025,20 @@ function renderKnowledgeSection() {
   } else if (knowledgeSubTab === 'top-freq') {
     const topFreq = getTopFrequentExamQuestions(20);
     addTopBtn.classList.toggle('hidden', topFreq.length === 0);
+    if (!topFreq.length) {
+      lbPanel.innerHTML = `
+        <div class="empty-state">
+          <div style="font-size:40px;">📈</div>
+          <h3>当前课程暂无完全重复的原题</h3>
+          <p>本课程每套试卷与 Tutorial 题目均为独立命题，建议前往「🎯 知识点考频图谱」查看各章节高频考点分布。</p>
+        </div>
+      `;
+      return;
+    }
     const maxFreq = Math.max(1, topFreq[0]?._freq || 1);
     lbPanel.innerHTML = `
       <div class="leaderboard-intro">
-        <span>📈 <strong>历年真题重复考频 Top ${topFreq.length}</strong> · 统计 2007–2024 共 ${ALL_PAPERS.length} 套期末真题中反复出现的原题，必背必拿分！</span>
+        <span>📈 <strong>历年真题重复考频 Top ${topFreq.length}</strong> · 统计共 ${ALL_PAPERS.length} 套试卷中反复出现的原题，必背必拿分！</span>
       </div>
       <div class="leaderboard-list">
         ${topFreq.map((q, idx) => {
@@ -832,7 +1116,7 @@ function renderWrongView() {
     wrap.innerHTML = `
       <div class="empty-state">
         <div style="font-size:40px;">⭐</div>
-        <h3>错题库目前空空如也</h3>
+        <h3>当前课程错题库空空如也</h3>
         <p>在「真题练习」中看完答案觉得有难度的题目，点击「☆ 加入错题库」即可收集到这里重点攻克，并支持一键生成错题强化模拟卷。</p>
       </div>
     `;
@@ -848,8 +1132,49 @@ function renderWrongView() {
 }
 
 // ---- Exam Paper Builder View ----
+function renderBuilderCourseControls() {
+  const isEn = ACTIVE_COURSE.exam_language === 'en';
+  const order = getEffectiveCourseTypeOrder();
+  const defaults = ACTIVE_COURSE.default_type_quotas || {};
+
+  const p1 = document.getElementById('btn-preset-2023a');
+  const p2 = document.getElementById('btn-preset-recent');
+  const qHint = document.getElementById('smart-quota-hint');
+  const recentLabel = document.getElementById('smart-prefer-recent-label');
+  const grid = document.getElementById('type-quota-grid');
+
+  if (isEn) {
+    if (p1) p1.textContent = '仿 2024 期末标准 4 题卷（100分）';
+    if (p2) p2.textContent = '仅从历年期末真题抽卷';
+    if (qHint) qHint.textContent = '各题型抽取题数（默认仿 2024 期末卷：4 道综合大题 = 100 分，附录自动归置卷末）：';
+    if (recentLabel) recentLabel.textContent = '优先历年期末真题（次选 Tutorial）';
+    if (grid) grid.classList.add('wide-labels');
+  } else {
+    if (p1) p1.textContent = '仿 2023A 标准100分卷';
+    if (p2) p2.textContent = '近5年高频重点卷';
+    if (qHint) qHint.textContent = '各题型抽取题数（默认复刻 2023A：3 / 5 / 2 / 2 / 2 = 100分）：';
+    if (recentLabel) recentLabel.textContent = '优先近 5 年真题（2020–2024）';
+    if (grid) grid.classList.remove('wide-labels');
+  }
+
+  if (grid) {
+    grid.innerHTML = order.map(typeName => {
+      const shortLabel = isEn
+        ? stripChineseParenthetical(typeName)
+        : typeName.replace(/题$/, '');
+      const val = defaults[typeName] ?? 1;
+      return `
+        <div class="quota-cell">
+          <span title="${escapeHtml(typeName)}">${escapeHtml(shortLabel)}</span>
+          <input type="number" min="0" max="20" data-quota-type="${escapeHtml(typeName)}" value="${val}">
+        </div>
+      `;
+    }).join('');
+  }
+}
+
 function syncBuilderConfigInputs() {
-  const cfg = store.state.paperConfig;
+  const cfg = store.getPaperConfig();
   document.getElementById('cfg-title').value = cfg.title || '';
   document.getElementById('cfg-year').value = cfg.year || '2026';
   document.getElementById('cfg-semester').value = cfg.semester || '秋';
@@ -877,13 +1202,13 @@ function renderSmartKPCheckboxes() {
 }
 
 function renderBuilderBasketAndPreview() {
-  const sections = groupPaperSections(store.state.paperItems, QUESTION_BY_ID);
-  const totalScore = store.state.paperItems.reduce((s, it) => s + (Number(it.score) || 0), 0);
+  const basketItems = store.getPaperItems().filter(it => QUESTION_BY_ID.has(it.id));
+  const sections = groupPaperSections(basketItems, QUESTION_BY_ID, getEffectiveCourseTypeOrder());
+  const totalScore = basketItems.reduce((s, it) => s + (Number(it.score) || 0), 0);
   const scorePill = document.getElementById('builder-total-score');
-  scorePill.textContent = `共 ${store.state.paperItems.length} 题 · 总分 ${totalScore} 分`;
-  scorePill.classList.toggle('warn', totalScore !== 100 && store.state.paperItems.length > 0);
+  scorePill.textContent = `共 ${basketItems.length} 题 · 总分 ${totalScore} 分`;
+  scorePill.classList.toggle('warn', totalScore !== 100 && basketItems.length > 0);
 
-  // Basket list
   const listEl = document.getElementById('builder-basket-list');
   if (!sections.length) {
     listEl.innerHTML = `<div style="text-align:center;padding:18px 8px;color:var(--text-muted);font-size:13px;">尚未添加试题，请使用上方「一键智能组卷」或去题库挑选。</div>`;
@@ -894,7 +1219,7 @@ function renderBuilderBasketAndPreview() {
         <div class="basket-item">
           <div class="basket-item-info">
             <div class="basket-item-stem">${qIdx + 1}. ${escapeHtml(stripLatexPreview(it.question.stem, 40))}</div>
-            <div class="basket-item-meta">${escapeHtml(it.question.paper_id)} · ${(it.question.knowledge_points || [])[0] || ''}</div>
+            <div class="basket-item-meta">${escapeHtml(it.question.paper_id)}${it.question.appendix ? ' · 📎含卷末附录' : ''} · ${(it.question.knowledge_points || [])[0] || ''}</div>
           </div>
           <input type="number" class="basket-score-input" min="1" max="50" value="${it.score}" data-basket-score="${escapeHtml(it.question.id)}" title="修改本题分值">
           <button class="basket-mini-btn" data-basket-act="up" data-id="${escapeHtml(it.question.id)}" title="上移">↑</button>
@@ -912,8 +1237,7 @@ function renderBuilderBasketAndPreview() {
     }).join('');
   }
 
-  // Saved papers history
-  const saved = store.state.savedPapers || [];
+  const saved = store.getSavedPapers();
   document.getElementById('saved-papers-count').textContent = `${saved.length} 套`;
   const savedWrap = document.getElementById('saved-papers-list');
   if (!saved.length) {
@@ -937,28 +1261,36 @@ function renderBuilderBasketAndPreview() {
     }).join('');
   }
 
-  // Live A4 Paginated Preview
   const previewContainer = document.getElementById('a4-preview-container');
   previewContainer.style.height = 'auto';
   previewContainer.style.transform = 'none';
   previewContainer.style.marginLeft = '0';
-  renderPaginatedExam(previewContainer, store.state.paperConfig, sections, previewMode === 'answer');
+  renderPaginatedExam(previewContainer, getEffectiveExamConfig(), sections, previewMode === 'answer');
   requestAnimationFrame(() => applyPreviewScale());
 }
 
-// ---- Smart Paper Generation Algorithm ----
-function runSmartGenerate({ preferWrong = false, preferRecent = true, kps = null, quotas = null } = {}) {
-  const selectedKPs = kps !== null ? kps : smartSelectedKPs;
-  const typeQuotas = quotas || {
-    '简答题': Number(document.getElementById('quota-简答题').value) || 0,
-    '解答题': Number(document.getElementById('quota-解答题').value) || 0,
-    '计算题': Number(document.getElementById('quota-计算题').value) || 0,
-    '证明题': Number(document.getElementById('quota-证明题').value) || 0,
-    '综合题': Number(document.getElementById('quota-综合题').value) || 0
-  };
+// ---- Smart Paper Generation Algorithm (Adapts to PDE 2023A OR Bayesian 2024 Scan 4-Question 100pt!) ----
+function readCurrentTypeQuotas() {
+  const quotas = {};
+  document.querySelectorAll('#type-quota-grid input[data-quota-type]').forEach(inp => {
+    quotas[inp.dataset.quotaType] = Number(inp.value) || 0;
+  });
+  return quotas;
+}
 
-  // Standard 2023A score distribution: 3*3=9, 5*6=30, 2*10=20, 2*10=20, 2*(10,11)=21 => 100!
-  const defaultScoreMap = { '简答题': 3, '解答题': 6, '计算题': 10, '证明题': 10, '综合题': 10 };
+function runSmartGenerate({ preferWrong = false, preferRecent = true, onlyExams = false, kps = null, quotas = null } = {}) {
+  const selectedKPs = kps !== null ? kps : smartSelectedKPs;
+  const typeQuotas = quotas || readCurrentTypeQuotas();
+  const isEn = ACTIVE_COURSE.exam_language === 'en';
+
+  const defaultScoreMap = {
+    '简答题': 3, '解答题': 6, '计算题': 10, '证明题': 10, '综合题': 10,
+    'True / False (判断题)': 16,
+    'Posterior & Prior Derivation (后验与先验推导)': 24,
+    'MCMC & Sampling (MCMC与采样算法)': 25,
+    'Hierarchical Models & Stan (层次模型与Stan建模)': 25,
+    'PPC & Applied Analysis (后验预测检验与案例分析)': 26
+  };
 
   const picked = [];
   const usedNormKeys = new Set();
@@ -967,16 +1299,24 @@ function runSmartGenerate({ preferWrong = false, preferRecent = true, kps = null
   for (const [typeName, count] of Object.entries(typeQuotas)) {
     if (count <= 0) continue;
     let pool = ALL_QUESTIONS.filter(q => q.question_type === typeName);
+    if (onlyExams) {
+      const examOnly = pool.filter(q => !/tutorial/i.test(q.variant || '') && !/tutorial/i.test(q.paper_id || ''));
+      if (examOnly.length >= count) pool = examOnly;
+    }
 
-    // Score every candidate so preferred knowledge points / wrong / recent rise to top with randomness
     const scored = pool.map(q => {
       const kpMatch = selectedKPs.size > 0
         ? (q.knowledge_points || []).some(k => selectedKPs.has(k))
         : true;
+      const isExam = !/tutorial/i.test(q.variant || '') && !/tutorial/i.test(q.paper_id || '');
       let weight = Math.random() * 10;
       if (selectedKPs.size > 0 && kpMatch) weight += 100;
       if (preferWrong && store.isWrong(q.id)) weight += 60;
-      if (preferRecent && q.year >= 2020) weight += 25;
+      if (isEn) {
+        if (preferRecent && isExam) weight += 45;
+      } else {
+        if (preferRecent && q.year >= 2020) weight += 25;
+      }
       return { q, weight };
     });
 
@@ -986,7 +1326,6 @@ function runSmartGenerate({ preferWrong = false, preferRecent = true, kps = null
     for (const cand of scored) {
       if (added >= count) break;
       if (usedNormKeys.has(cand.q._normKey)) continue;
-      // Encourage diversity across knowledge points when no narrow filter is selected
       const primaryKp = (cand.q.knowledge_points || [])[0] || '';
       if (selectedKPs.size === 0 && (usedKPsCount.get(primaryKp) || 0) >= 2 && scored.length > count * 2) {
         continue;
@@ -994,16 +1333,14 @@ function runSmartGenerate({ preferWrong = false, preferRecent = true, kps = null
       usedNormKeys.add(cand.q._normKey);
       usedKPsCount.set(primaryKp, (usedKPsCount.get(primaryKp) || 0) + 1);
 
-      let sc = defaultScoreMap[typeName] || 10;
-      // Replicate 2023A 100-point exact sum: when 综合题 has 2 questions, make them 10 and 11!
-      if (typeName === '综合题' && count === 2 && added === 1 && typeQuotas['简答题'] === 3 && typeQuotas['解答题'] === 5 && typeQuotas['计算题'] === 2 && typeQuotas['证明题'] === 2) {
+      let sc = isEn ? (Number(cand.q.score) || defaultScoreMap[typeName] || 25) : (defaultScoreMap[typeName] || 10);
+      if (!isEn && typeName === '综合题' && count === 2 && added === 1 && typeQuotas['简答题'] === 3 && typeQuotas['解答题'] === 5 && typeQuotas['计算题'] === 2 && typeQuotas['证明题'] === 2) {
         sc = 11;
       }
       picked.push({ id: cand.q.id, score: sc, typeName });
       added++;
     }
 
-    // Fallback pass if diversity check skipped too many
     if (added < count) {
       for (const cand of scored) {
         if (added >= count) break;
@@ -1015,6 +1352,12 @@ function runSmartGenerate({ preferWrong = false, preferRecent = true, kps = null
     }
   }
 
+  // For Bayesian 4-question standard exam matching 2024 scan, normalize 4-question sum cleanly to 100 if user picked 4 big questions
+  if (isEn && picked.length === 4 && picked.every(p => p.typeName !== 'True / False (判断题)')) {
+    const scanScores = [22, 26, 24, 28];
+    picked.forEach((p, idx) => { p.score = scanScores[idx]; });
+  }
+
   if (!picked.length) {
     showToast('当前配比未抽取到题目，请调整题数。');
     return;
@@ -1023,33 +1366,32 @@ function runSmartGenerate({ preferWrong = false, preferRecent = true, kps = null
   store.setPaperItems(picked);
   renderBuilderBasketAndPreview();
   const total = picked.reduce((a, b) => a + b.score, 0);
-  showToast(`已生成 ${picked.length} 道题（总分 ${total} 分），请在右侧确认排版后导出 PDF！`);
+  showToast(`已生成 ${picked.length} 道题（总分 ${total} 分），请在右侧确认排版与卷末附录后导出 PDF！`);
 }
 
 // ---- PDF & XeLaTeX Export Engine ----
 async function exportExamPDF(showAnswers) {
-  const sections = groupPaperSections(store.state.paperItems, QUESTION_BY_ID);
+  const basketItems = store.getPaperItems().filter(it => QUESTION_BY_ID.has(it.id));
+  const sections = groupPaperSections(basketItems, QUESTION_BY_ID, getEffectiveCourseTypeOrder());
   if (!sections.length) {
     showToast('当前组卷篮为空，请先选择或一键生成试题！');
     return;
   }
 
-  const baseName = (store.state.paperConfig.title || '数学物理方程模拟试卷').replace(/[\\/:*?"<>|]/g, '_');
+  const effConfig = getEffectiveExamConfig();
+  const baseName = (effConfig.title || `${ACTIVE_COURSE.name}模拟试卷`).replace(/[\\/:*?"<>|]/g, '_');
   const fileSuffix = showAnswers ? '_蓝字参考答案' : '_空白试卷';
 
-  // Route 1: If optional local XeLaTeX server is running, compile real XeLaTeX PDF directly!
   if (localLatexAvailable) {
     showToast(`正在调用本地 XeLaTeX 后台编译${showAnswers ? '蓝字答案' : '空白试卷'} PDF...`, 4000);
     try {
-      const tex = generateXeLaTeX(store.state.paperConfig, sections, showAnswers);
+      const tex = generateXeLaTeX(effConfig, sections, showAnswers);
       const res = await fetch(`${LOCAL_LATEX_URL}/compile`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tex, filename: `${baseName}${fileSuffix}.pdf` })
       });
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        console.error('XeLaTeX error:', err);
         showToast('XeLaTeX 编译出错，自动切换为浏览器矢量 PDF 导出。');
       } else {
         const blob = await res.blob();
@@ -1062,31 +1404,31 @@ async function exportExamPDF(showAnswers) {
     }
   }
 
-  // Route 2 (Static GitHub Pages Universal Mode): Exact A4 Vector Print-to-PDF!
   const printMount = document.getElementById('print-mount');
-  renderPaginatedExam(printMount, store.state.paperConfig, sections, showAnswers);
+  renderPaginatedExam(printMount, effConfig, sections, showAnswers);
 
   const prevTitle = document.title;
   document.title = `${baseName}${fileSuffix}`;
   showToast('正在打开高清 A4 矢量 PDF 导出窗口，请选择「另存为 PDF」（保持默认边距与背景图形）', 4000);
 
-  // Give browser one frame to layout fonts & KaTeX before invoking print dialog
   setTimeout(() => {
     window.print();
     setTimeout(() => {
       document.title = prevTitle;
     }, 800);
-  }, 120);
+  }, 150);
 }
 
 function downloadTexSource(showAnswers) {
-  const sections = groupPaperSections(store.state.paperItems, QUESTION_BY_ID);
+  const basketItems = store.getPaperItems().filter(it => QUESTION_BY_ID.has(it.id));
+  const sections = groupPaperSections(basketItems, QUESTION_BY_ID, getEffectiveCourseTypeOrder());
   if (!sections.length) {
     showToast('当前组卷篮为空！');
     return;
   }
-  const tex = generateXeLaTeX(store.state.paperConfig, sections, showAnswers);
-  const baseName = (store.state.paperConfig.title || '数学物理方程模拟试卷').replace(/[\\/:*?"<>|]/g, '_');
+  const effConfig = getEffectiveExamConfig();
+  const tex = generateXeLaTeX(effConfig, sections, showAnswers);
+  const baseName = (effConfig.title || `${ACTIVE_COURSE.name}模拟试卷`).replace(/[\\/:*?"<>|]/g, '_');
   const suffix = showAnswers ? '_蓝字参考答案' : '_空白试卷';
   const blob = new Blob([tex], { type: 'application/x-tex;charset=utf-8' });
   downloadBlob(blob, `${baseName}${suffix}.tex`);
@@ -1094,13 +1436,15 @@ function downloadTexSource(showAnswers) {
 }
 
 function openInOverleaf(showAnswers) {
-  const sections = groupPaperSections(store.state.paperItems, QUESTION_BY_ID);
+  const basketItems = store.getPaperItems().filter(it => QUESTION_BY_ID.has(it.id));
+  const sections = groupPaperSections(basketItems, QUESTION_BY_ID, getEffectiveCourseTypeOrder());
   if (!sections.length) {
     showToast('当前组卷篮为空！');
     return;
   }
-  const tex = generateXeLaTeX(store.state.paperConfig, sections, showAnswers);
-  const baseName = (store.state.paperConfig.title || '数学物理方程模拟试卷').replace(/[\\/:*?"<>|]/g, '_');
+  const effConfig = getEffectiveExamConfig();
+  const tex = generateXeLaTeX(effConfig, sections, showAnswers);
+  const baseName = (effConfig.title || `${ACTIVE_COURSE.name}模拟试卷`).replace(/[\\/:*?"<>|]/g, '_');
   const suffix = showAnswers ? '_蓝字答案' : '_空白卷';
   document.getElementById('overleaf-snip').value = encodeURIComponent(tex);
   document.getElementById('overleaf-name').value = `${baseName}${suffix}.tex`;
@@ -1133,6 +1477,75 @@ function switchTab(tab) {
 
 // ---- Global Event Delegation ----
 function bindEvents() {
+  // Course Switcher Dropdown
+  document.getElementById('course-switcher')?.addEventListener('change', async e => {
+    const targetId = e.target.value;
+    if (targetId === ACTIVE_COURSE.course_id) return;
+    const targetCourse = COURSE_CATALOG.find(c => c.course_id === targetId);
+    if (!targetCourse) return;
+
+    if (targetCourse.requires_password && !getUnlockedCourseFromMemory(targetCourse.course_id)) {
+      openCourseUnlockModal(targetCourse);
+      return;
+    }
+
+    try {
+      await activateCourse(targetCourse);
+      showToast(`已切换至「${targetCourse.name}」课程题库`);
+    } catch (err) {
+      showToast(`切换失败：${err.message}`);
+      e.target.value = ACTIVE_COURSE.course_id;
+    }
+  });
+
+  // Course Unlock Password Modal
+  document.getElementById('btn-cancel-course-unlock')?.addEventListener('click', cancelCourseUnlockModal);
+  document.getElementById('modal-course-unlock')?.addEventListener('click', e => {
+    if (e.target.id === 'modal-course-unlock') cancelCourseUnlockModal();
+  });
+  document.getElementById('form-course-unlock')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!PENDING_UNLOCK_COURSE) return;
+    const pwd = document.getElementById('input-course-password').value;
+    const errEl = document.getElementById('course-unlock-error');
+    const submitBtn = document.getElementById('btn-submit-course-unlock');
+
+    errEl.classList.add('hidden');
+    errEl.textContent = '';
+    submitBtn.disabled = true;
+    submitBtn.textContent = '正在验证密码并加载题库...';
+
+    try {
+      const record = await unlockPasswordCourse(PENDING_UNLOCK_COURSE.course_id, pwd);
+      const targetCourse = record.course || PENDING_UNLOCK_COURSE;
+      PENDING_UNLOCK_COURSE = null;
+      document.getElementById('modal-course-unlock').classList.remove('open');
+      await activateCourse(targetCourse, { preloadedRecord: record });
+      showToast(`🔓 已解锁「${targetCourse.name}」（共 ${ALL_PAPERS.length} 套 · ${ALL_QUESTIONS.length} 题，刷新页面后将自动重新锁定）`, 4000);
+    } catch (err) {
+      errEl.textContent = err?.message || '密码错误，请核对后再试。';
+      errEl.classList.remove('hidden');
+      document.getElementById('input-course-password').select();
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = '验证密码并进入课程';
+    }
+  });
+
+  // Global Bilingual Language Mode Switcher
+  document.getElementById('bilingual-mode-switch')?.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-lang]');
+    if (!btn) return;
+    bilingualMode = btn.dataset.lang;
+    cardLangOverrides.clear();
+    document.querySelectorAll('#bilingual-mode-switch button').forEach(b =>
+      b.classList.toggle('active', b === btn)
+    );
+    if (activeTab === 'practice') renderPracticeView();
+    else if (activeTab === 'wrong') renderWrongView();
+    else if (activeTab === 'knowledge') renderKnowledgeSection();
+  });
+
   // Navigation tabs
   document.querySelectorAll('.nav-tab').forEach(btn => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
@@ -1254,7 +1667,7 @@ function bindEvents() {
   document.getElementById('btn-add-filtered-paper').addEventListener('click', () => {
     const filtered = getFilteredQuestions();
     if (!filtered.length) return;
-    if (filtered.length > 30 && !confirm(`当前筛选共有 ${filtered.length} 道题，确定全部加入组卷篮吗？（通常一张试卷约 12–15 题）`)) {
+    if (filtered.length > 30 && !confirm(`当前筛选共有 ${filtered.length} 道题，确定全部加入组卷篮吗？`)) {
       return;
     }
     let added = 0;
@@ -1277,8 +1690,18 @@ function bindEvents() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 
-  // Delegated card actions across Practice AND Wrong views
+  // Delegated card actions across Practice, Wrong, and Leaderboard views
   const handleCardClick = e => {
+    // Per-card bilingual language toggle
+    const langBtn = e.target.closest('[data-card-lang]');
+    if (langBtn) {
+      cardLangOverrides.set(langBtn.dataset.id, langBtn.dataset.cardLang);
+      if (activeTab === 'practice') renderPracticeView();
+      else if (activeTab === 'wrong') renderWrongView();
+      else if (activeTab === 'knowledge') renderKnowledgeSection();
+      return;
+    }
+
     // Jump by clicking KP badge
     const kpTag = e.target.closest('[data-jump-kp]');
     if (kpTag) {
@@ -1291,7 +1714,6 @@ function bindEvents() {
       return;
     }
 
-    // Focus navigation buttons
     if (e.target.id === 'focus-prev') {
       focusIndex = Math.max(0, focusIndex - 1);
       renderPracticeView();
@@ -1360,7 +1782,7 @@ function bindEvents() {
 
   document.getElementById('btn-refresh-top-wrong').addEventListener('click', () => {
     loadCampusTopWrong(true);
-    showToast('已刷新全校匿名高频错题榜');
+    showToast('已刷新匿名高频错题榜');
   });
 
   document.getElementById('btn-top-to-paper').addEventListener('click', () => {
@@ -1464,8 +1886,9 @@ function bindEvents() {
     renderWrongView();
   });
   document.getElementById('btn-wrong-focus').addEventListener('click', () => {
-    if (!store.getWrongIds().length) {
-      showToast('错题库为空！');
+    const curWrong = store.getWrongIds().filter(id => QUESTION_BY_ID.has(id));
+    if (!curWrong.length) {
+      showToast('当前课程错题库为空！');
       return;
     }
     filterState.status = 'WRONG';
@@ -1478,16 +1901,18 @@ function bindEvents() {
     switchTab('practice');
   });
   document.getElementById('btn-wrong-to-paper').addEventListener('click', () => {
-    const ids = store.getWrongIds();
-    if (!ids.length) {
-      showToast('错题库为空！');
+    const items = store.getWrongIds()
+      .map(id => QUESTION_BY_ID.get(id))
+      .filter(Boolean)
+      .map(q => ({
+        id: q.id,
+        score: Number(q.score) || 10,
+        typeName: q.question_type || '解答题'
+      }));
+    if (!items.length) {
+      showToast('当前课程错题库为空！');
       return;
     }
-    const items = ids.map(id => QUESTION_BY_ID.get(id)).filter(Boolean).map(q => ({
-      id: q.id,
-      score: Number(q.score) || 10,
-      typeName: q.question_type || '解答题'
-    }));
     store.setPaperItems(items);
     switchTab('builder');
     showToast(`已将全部 ${items.length} 道错题载入组卷篮！`);
@@ -1519,9 +1944,10 @@ function bindEvents() {
   });
 
   document.getElementById('btn-next-seq').addEventListener('click', () => {
-    const nextNum = (store.state.paperConfig.seqNum || store.state.paperCounter) + 1;
+    const cs = store.getCourseBuilderState();
+    const nextNum = (cs.paperConfig.seqNum || cs.paperCounter) + 1;
     const cn = toChineseNumber(nextNum);
-    store.state.paperCounter = Math.max(store.state.paperCounter, nextNum);
+    cs.paperCounter = Math.max(cs.paperCounter, nextNum);
     store.updatePaperConfig({
       seqNum: nextNum,
       title: `中国海洋大学全日制本科课程期末考试模拟试卷（${cn}）`,
@@ -1546,30 +1972,35 @@ function bindEvents() {
 
   // Smart Generator Presets & Button
   document.getElementById('btn-preset-2023a').addEventListener('click', () => {
-    document.getElementById('quota-简答题').value = 3;
-    document.getElementById('quota-解答题').value = 5;
-    document.getElementById('quota-计算题').value = 2;
-    document.getElementById('quota-证明题').value = 2;
-    document.getElementById('quota-综合题').value = 2;
+    const defaults = ACTIVE_COURSE.default_type_quotas || {};
+    document.querySelectorAll('#type-quota-grid input[data-quota-type]').forEach(inp => {
+      inp.value = defaults[inp.dataset.quotaType] ?? 0;
+    });
     runSmartGenerate({ preferWrong: false, preferRecent: true });
   });
 
   document.getElementById('btn-preset-recent').addEventListener('click', () => {
     document.getElementById('smart-prefer-recent').checked = true;
-    runSmartGenerate({ preferWrong: false, preferRecent: true });
+    runSmartGenerate({
+      preferWrong: false,
+      preferRecent: true,
+      onlyExams: ACTIVE_COURSE.exam_language === 'en'
+    });
   });
 
   document.getElementById('btn-preset-wrong').addEventListener('click', () => {
-    const ids = store.getWrongIds();
-    if (!ids.length) {
-      showToast('错题库目前为空，请先在刷题时收藏难题！');
+    const items = store.getWrongIds()
+      .map(id => QUESTION_BY_ID.get(id))
+      .filter(Boolean)
+      .map(q => ({
+        id: q.id,
+        score: Number(q.score) || 10,
+        typeName: q.question_type || '解答题'
+      }));
+    if (!items.length) {
+      showToast('当前课程错题库目前为空，请先在刷题时收藏难题！');
       return;
     }
-    const items = ids.map(id => QUESTION_BY_ID.get(id)).filter(Boolean).map(q => ({
-      id: q.id,
-      score: Number(q.score) || 10,
-      typeName: q.question_type || '解答题'
-    }));
     store.setPaperItems(items);
     renderBuilderBasketAndPreview();
     showToast(`已载入全部 ${items.length} 道错题！`);
@@ -1582,7 +2013,7 @@ function bindEvents() {
     });
   });
 
-  // Basket item editing (score, up/down, swap, delete)
+  // Basket item editing
   document.getElementById('builder-basket-list').addEventListener('change', e => {
     if (e.target.matches('[data-basket-score]')) {
       store.updatePaperItemScore(e.target.dataset.basketScore, e.target.value);
@@ -1607,12 +2038,11 @@ function bindEvents() {
       const curQ = QUESTION_BY_ID.get(id);
       if (!curQ) return;
       const inBasketNorms = new Set(
-        store.state.paperItems.map(it => QUESTION_BY_ID.get(it.id)?._normKey).filter(Boolean)
+        store.getPaperItems().map(it => QUESTION_BY_ID.get(it.id)?._normKey).filter(Boolean)
       );
       const candidates = ALL_QUESTIONS.filter(q =>
         q.question_type === curQ.question_type && !inBasketNorms.has(q._normKey)
       );
-      // Prefer same knowledge point first
       const sameKp = candidates.filter(q =>
         (q.knowledge_points || []).some(k => (curQ.knowledge_points || []).includes(k))
       );
@@ -1630,7 +2060,7 @@ function bindEvents() {
 
   document.getElementById('btn-goto-pick-more').addEventListener('click', () => switchTab('practice'));
   document.getElementById('btn-clear-basket').addEventListener('click', () => {
-    if (!store.state.paperItems.length) return;
+    if (!store.getPaperItems().length) return;
     if (confirm('确定清空当前组卷篮中的全部题目吗？')) {
       store.clearPaper();
       renderBuilderBasketAndPreview();
@@ -1697,11 +2127,13 @@ function bindEvents() {
       showToast('请先添加至少一道试题再保存！');
       return;
     }
-    const nextCn = toChineseNumber(store.state.paperCounter);
+    const nextNum = store.getPaperCounter();
+    const nextCn = toChineseNumber(nextNum);
     store.updatePaperConfig({
-      seqNum: store.state.paperCounter,
-      title: `中国海洋大学全日制本科课程期末考试模拟试卷（${nextCn}）`,
-      paperType: `模拟（${nextCn}）`
+      ...makeDefaultHeader(nextNum, ACTIVE_COURSE),
+      subject: store.getPaperConfig().subject,
+      author: store.getPaperConfig().author,
+      stationery: store.getPaperConfig().stationery
     });
     syncBuilderConfigInputs();
     renderBuilderBasketAndPreview();
@@ -1725,7 +2157,7 @@ function bindEvents() {
     const json = store.exportBackupJSON();
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
     const dt = new Date().toISOString().slice(0, 10);
-    downloadBlob(blob, `数理方程题库进度备份_${dt}.json`);
+    downloadBlob(blob, `海德数学题库进度备份_${dt}.json`);
     showToast('已导出学习进度与错题库备份！');
   });
   document.getElementById('input-import-backup').addEventListener('change', async e => {
@@ -1739,31 +2171,31 @@ function bindEvents() {
       switchTab(activeTab);
       document.getElementById('modal-backup').classList.remove('open');
       showToast('✅ 备份导入成功！');
-    } catch (err) {
+    } catch {
       showToast('❌ 导入失败：JSON 格式无效');
     } finally {
       e.target.value = '';
     }
   });
 
-  // Close modals
+  // Close generic modals
   document.querySelectorAll('[data-close-modal]').forEach(btn => {
     btn.addEventListener('click', () => {
       document.getElementById(btn.dataset.closeModal).classList.remove('open');
     });
   });
   document.querySelectorAll('.modal-backdrop').forEach(bg => {
+    if (bg.id === 'modal-course-unlock') return;
     bg.addEventListener('click', e => {
       if (e.target === bg) bg.classList.remove('open');
     });
   });
 
-  // Subscribe to store updates for stats
   store.subscribe(() => {
     updateGlobalStats();
   });
 
-  // Sign out button
+  // Sign out button (clears in-memory password-gated courses immediately!)
   document.getElementById('btn-sign-out').addEventListener('click', async () => {
     const sb = getSupabase();
     await sb.auth.signOut();
@@ -1785,10 +2217,11 @@ function bindEvents() {
       pill.title = `云端同步暂时异常（${detail}），数据已保留在本地，稍后将自动重试`;
     } else {
       pill.textContent = '☁️ 云端已同步';
-      pill.title = bankFromCache
-        ? '个人进度已云端同步 · 题库命中本地版本缓存（秒开省流量）'
-        : '错题库、笔记与历史模拟试卷已同步至你的海大邮箱账号';
-      // Invalidate cached campus leaderboard so fresh wrong edits show up next time
+      pill.title = ACTIVE_COURSE.requires_password
+        ? '个人进度已云端同步 · 受保护内测课程仅内存加载（刷新需重输密码）'
+        : (bankFromCache
+          ? '个人进度已云端同步 · 题库命中本地版本缓存（秒开省流量）'
+          : '错题库、笔记与历史模拟试卷已同步至你的海大邮箱账号');
       campusTopWrong = null;
     }
   });
@@ -1797,10 +2230,12 @@ function bindEvents() {
 function handleSignedOut(notice = '') {
   activeUserId = null;
   bankLoaded = false;
+  clearUnlockedCourseMemory();
   ALL_PAPERS = [];
   ALL_QUESTIONS = [];
   QUESTION_BY_ID = new Map();
   revealedIds.clear();
+  cardLangOverrides.clear();
   store.unbindUser();
   showAuthPortal(notice);
 }
@@ -1814,7 +2249,6 @@ async function handleSignedIn(session) {
     return;
   }
 
-  // Avoid duplicate bootstrap if same user already active and loaded
   if (activeUserId === user.id && bankLoaded) {
     showMainAppShell(user.email);
     return;
@@ -1827,28 +2261,28 @@ async function handleSignedIn(session) {
   contentEl.innerHTML = `
     <div class="empty-state">
       <div class="spinner"></div>
-      <h3>正在从云端加载全部历年真题与您的个人学习记录...</h3>
+      <h3>正在从云端加载课程目录与您的个人学习记录...</h3>
       <p>已验证海大校园账号：${escapeHtml(user.email)}</p>
     </div>
   `;
 
   try {
-    await Promise.all([
+    const [, , catalog] = await Promise.all([
       waitForKatex(2500),
       store.bindUser(user.id),
-      loadQuestionBank()
+      fetchCourseCatalog()
     ]);
-    bankLoaded = true;
-    checkLocalLatexServer();
+    COURSE_CATALOG = catalog;
+    const defaultCourse = COURSE_CATALOG.find(c => c.is_default) || COURSE_CATALOG[0];
+
     if (!eventsBound) {
       bindEvents();
       eventsBound = true;
     }
-    updateGlobalStats();
-    renderFilterSidebar();
-    syncBuilderConfigInputs();
-    renderSmartKPCheckboxes();
-    renderPracticeView();
+
+    await activateCourse(defaultCourse);
+    bankLoaded = true;
+    checkLocalLatexServer();
   } catch (err) {
     console.error('Failed to load protected question bank:', err);
     contentEl.innerHTML = `
