@@ -10,7 +10,11 @@ export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_56kK-c9Rv4k9GfDPEixsBg_v
 export const ALLOWED_DOMAIN = 'stu.ouc.edu.cn';
 
 const OUC_EMAIL_REGEX = /^[a-z0-9._%+-]+@stu\.ouc\.edu\.cn$/i;
+const OUC_STUDENT_ID_EMAIL_REGEX = /^\d+@stu\.ouc\.edu\.cn$/i;
 const REMEMBER_PREF_KEY = 'ouc_pde_keep_signed_in';
+
+export const STUDENT_ID_EMAIL_ERROR =
+  '根据中国海洋大学网信中心规定，学号邮箱无法收到校外邮件，请使用别名邮箱';
 
 let _client = null;
 
@@ -112,6 +116,10 @@ export function isValidOucEmail(email) {
   return OUC_EMAIL_REGEX.test(String(email || '').trim().toLowerCase());
 }
 
+export function isStudentIdOucEmail(email) {
+  return OUC_STUDENT_ID_EMAIL_REGEX.test(String(email || '').trim().toLowerCase());
+}
+
 export function getAppRedirectUrl() {
   return `${window.location.origin}${window.location.pathname}`;
 }
@@ -122,6 +130,9 @@ export function getAppRedirectUrl() {
 export function formatAuthError(err) {
   if (!err) return '发生未知错误，请稍后重试';
   const msg = String(err.message || err.error_description || err);
+  if (msg.includes('学号邮箱') || msg.includes('网信中心')) {
+    return STUDENT_ID_EMAIL_ERROR;
+  }
   if (msg.includes('仅支持中国海洋大学') || msg.includes('stu.ouc.edu.cn')) {
     return '仅限中国海洋大学学生邮箱（@stu.ouc.edu.cn）注册使用！';
   }

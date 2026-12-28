@@ -17,8 +17,8 @@
   </script>
   <!-- Local vendored KaTeX (falls back to jsDelivr CDN automatically if needed) -->
   <link rel="stylesheet" href="./assets/katex/katex.min.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css';">
-  <link rel="stylesheet" href="./css/style.css?v=20261227d">
-  <link rel="stylesheet" href="./css/exam-print.css?v=20261227d">
+  <link rel="stylesheet" href="./css/style.css?v=20261228a">
+  <link rel="stylesheet" href="./css/exam-print.css?v=20261228a">
 </head>
 <body>
   <!-- ================= OUC (@stu.ouc.edu.cn) AUTHENTICATION PORTAL ================= -->
@@ -29,12 +29,12 @@
         <div>
           <span class="auth-univ-pill">🌊 中国海洋大学海德学院专属 · @stu.ouc.edu.cn</span>
           <h1>海德学院数学专业课程<br>历年真题库与智能组卷系统</h1>
-          <p>本平台面向中国海洋大学海德学院及在校同学开放，请使用学校学生邮箱（<code>@stu.ouc.edu.cn</code>）完成验证码注册后登录刷题，您的错题本、笔记与历史模拟试卷将自动云端多设备同步。</p>
+          <p>本平台面向中国海洋大学海德学院及在校同学开放，收录海德学院数学专业多门核心课程历年期末真题与配套习题。请使用海大别名邮箱（<code>@stu.ouc.edu.cn</code>，请勿使用纯学号邮箱）完成验证码注册后登录刷题，您的错题本、笔记与历史模拟试卷将自动云端多设备同步。</p>
           <ul class="auth-feature-list">
-            <li><span class="auth-feature-dot">📚</span><span>默认收录《数学物理方程》2007–2024 共 <strong>30 套真题 · 402 道题</strong>，并支持左上角一键切换更多海德学院数学专业课程（含中英双语外方课程）</span></li>
-            <li><span class="auth-feature-dot">🎯</span><span>支持按<strong>原卷大题题型</strong>与<strong>细粒度知识点图谱</strong>分类专项刷题，内置全校匿名高频错题榜 Top 20</span></li>
-            <li><span class="auth-feature-dot">☁️</span><span><strong>错题库、掌握进度与个人笔记实时云端同步</strong>，支持深色护眼模式与本地缓存秒开</span></li>
-            <li><span class="auth-feature-dot">📄</span><span>支持按老师划的重点<strong>一键智能组卷</strong>，1:1 复刻海大期末 A 卷排版，一键导出空白试卷 PDF、蓝字答案 PDF 与 XeLaTeX 源码</span></li>
+            <li><span class="auth-feature-dot">📚</span><span>收录<strong>海德学院数学专业多门核心课程</strong>历年期末真题与配套习题，支持左上角一键切换课程，兼具中文专业课与中英双语外方课程完整解析与勘误</span></li>
+            <li><span class="auth-feature-dot">🎯</span><span>支持按<strong>原卷大题题型</strong>与<strong>细粒度知识点图谱</strong>分类专项刷题，内置各课程匿名高频错题榜 Top 20，精准聚焦高频重难点</span></li>
+            <li><span class="auth-feature-dot">☁️</span><span><strong>错题库、掌握进度与个人笔记实时云端同步</strong>，支持深色护眼模式与本地缓存秒开，电脑与手机端无缝衔接</span></li>
+            <li><span class="auth-feature-dot">📄</span><span>支持按老师划的重点与自定义选题<strong>一键智能组卷</strong>，1:1 复刻海大期末 A 卷规范排版，一键导出空白试卷 PDF、蓝字答案 PDF 与 XeLaTeX 源码</span></li>
           </ul>
         </div>
         <div class="auth-hero-foot">
@@ -61,11 +61,12 @@
             <!-- Mode 1: Register -->
             <form id="form-register">
               <div class="auth-form-group">
-                <label for="reg-email">海大学生邮箱（仅限 @stu.ouc.edu.cn）</label>
+                <label for="reg-email">海大学生邮箱（仅限 @stu.ouc.edu.cn，<span class="alias-hint-em">请输入别名邮箱</span>）</label>
                 <div class="email-domain-box">
-                  <input type="text" id="reg-email" autocomplete="username" placeholder="输入邮箱前缀或完整邮箱" required>
+                  <input type="text" id="reg-email" autocomplete="username" placeholder="输入别名邮箱前缀（请勿填学号）" required>
                   <span class="email-domain-suffix">@stu.ouc.edu.cn</span>
                 </div>
+                <div class="email-alias-tip">💡 根据中国海洋大学网信中心规定，纯学号邮箱无法收到校外邮件，请使用含字母的别名邮箱。</div>
               </div>
               <div class="auth-form-group">
                 <label for="reg-password">设置登录密码（至少 6 位，验证后下次可直接密码秒登）</label>
@@ -84,9 +85,9 @@
             <!-- Mode 2: Password Login -->
             <form id="form-login" class="hidden">
               <div class="auth-form-group">
-                <label for="login-email">海大学生邮箱</label>
+                <label for="login-email">海大学生邮箱（<span class="alias-hint-em">请输入别名邮箱</span>）</label>
                 <div class="email-domain-box">
-                  <input type="text" id="login-email" autocomplete="username" placeholder="输入邮箱前缀或完整邮箱" required>
+                  <input type="text" id="login-email" autocomplete="username" placeholder="输入别名邮箱前缀（请勿填学号）" required>
                   <span class="email-domain-suffix">@stu.ouc.edu.cn</span>
                 </div>
               </div>
@@ -104,11 +105,12 @@
             <!-- Mode 3: Passwordless Email OTP -->
             <form id="form-otp" class="hidden">
               <div class="auth-form-group">
-                <label for="otp-email">海大学生邮箱（免密验证登录）</label>
+                <label for="otp-email">海大学生邮箱（免密验证登录，<span class="alias-hint-em">请输入别名邮箱</span>）</label>
                 <div class="email-domain-box">
-                  <input type="text" id="otp-email" autocomplete="username" placeholder="输入邮箱前缀或完整邮箱" required>
+                  <input type="text" id="otp-email" autocomplete="username" placeholder="输入别名邮箱前缀（请勿填学号）" required>
                   <span class="email-domain-suffix">@stu.ouc.edu.cn</span>
                 </div>
+                <div class="email-alias-tip">💡 纯学号邮箱无法接收校外验证码邮件，请使用海大别名邮箱。</div>
               </div>
               <button type="submit" id="btn-otp-send" class="auth-submit-btn">发送登录验证码</button>
               <div class="auth-helper-row">
@@ -512,6 +514,30 @@
     </main>
   </div>
 
+  <!-- Floating Sticky & Vertically Draggable Question Basket (试题篮) -->
+  <aside id="floating-basket-root" class="floating-basket-root hidden" aria-label="已选试题篮">
+    <div id="floating-basket-panel" class="floating-basket-panel hidden">
+      <div class="fb-panel-header">
+        <div class="fb-panel-title">
+          <span>🧺 已选试题篮</span>
+          <span class="fb-score-badge" id="fb-panel-summary">0 题 · 0 分</span>
+        </div>
+        <button type="button" class="btn btn-sm" id="fb-close-btn">收起 ▾</button>
+      </div>
+      <div class="fb-panel-list" id="fb-panel-list"></div>
+      <div class="fb-panel-footer">
+        <button type="button" class="btn btn-sm btn-danger-ghost" id="fb-clear-btn">清空</button>
+        <button type="button" class="btn btn-sm btn-primary" id="fb-goto-builder-btn" style="flex:1;">📄 去一键组卷 &amp; 导出 PDF →</button>
+      </div>
+    </div>
+    <button type="button" id="floating-basket-toggle" class="floating-basket-pill" title="按住可上下拖动位置，点击展开或收起已选试题篮">
+      <span class="fb-drag-grip" aria-hidden="true">⋮⋮</span>
+      <span>🧺 试题篮</span>
+      <span class="fb-pill-count" id="fb-pill-count">0 题 · 0 分</span>
+      <span class="fb-pill-arrow" id="fb-pill-arrow">▴</span>
+    </button>
+  </aside>
+
   <!-- Dedicated Print Mount for Crisp A4 Vector Browser PDF Export -->
   <div id="print-mount"></div>
 
@@ -627,6 +653,6 @@
   <!-- Local vendored KaTeX + Supabase JS SDK (with CDN fallback) -->
   <script src="./assets/katex/katex.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js';document.head.appendChild(s);"></script>
   <script src="./assets/supabase/supabase.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js';document.head.appendChild(s);"></script>
-  <script type="module" src="./js/app.js?v=20261227d"></script>
+  <script type="module" src="./js/app.js?v=20261228a"></script>
 </body>
 </html>

@@ -13,10 +13,12 @@ import {
   getAppRedirectUrl,
   getKeepSignedInPref,
   getSupabase,
+  isStudentIdOucEmail,
   isValidOucEmail,
   normalizeOucEmail,
-  setKeepSignedInPref
-} from './supabaseClient.js?v=20261227d';
+  setKeepSignedInPref,
+  STUDENT_ID_EMAIL_ERROR
+} from './supabaseClient.js?v=20261228a';
 
 let authMode = 'register'; // 'register' | 'login' | 'otp'
 let pendingVerifyEmail = '';
@@ -94,11 +96,15 @@ function readAndValidateEmail(inputId) {
   const raw = document.getElementById(inputId).value;
   const email = normalizeOucEmail(raw);
   if (!email) {
-    setAlert('error', '请输入你的中国海洋大学学生邮箱（@stu.ouc.edu.cn）。');
+    setAlert('error', '请输入你的中国海洋大学学生别名邮箱（@stu.ouc.edu.cn）。');
     return null;
   }
   if (!isValidOucEmail(email)) {
     setAlert('error', `仅支持 @${ALLOWED_DOMAIN} 结尾的海大校园邮箱注册与登录，你输入的是：${email}`);
+    return null;
+  }
+  if (isStudentIdOucEmail(email)) {
+    setAlert('error', STUDENT_ID_EMAIL_ERROR);
     return null;
   }
   return email;
@@ -334,6 +340,10 @@ export function initAuthUI({ onSignedIn }) {
   // Resend verification email
   document.getElementById('btn-resend-code').addEventListener('click', async () => {
     if (!pendingVerifyEmail || resendCountdown > 0) return;
+    if (isStudentIdOucEmail(pendingVerifyEmail)) {
+      setAlert('error', STUDENT_ID_EMAIL_ERROR);
+      return;
+    }
     setAlert('', '');
     try {
       const sb = getSupabase();

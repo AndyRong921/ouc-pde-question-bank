@@ -11,10 +11,10 @@
  * - Dark Mode (preserving pure white A4 paper & blue answers), Cloud Sync, Campus Anonymous Top 20
  */
 
-import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261227d';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261227d';
-import { makeDefaultHeader, store } from './store.js?v=20261227d';
-import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261227d';
+import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261228a';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261228a';
+import { makeDefaultHeader, store } from './store.js?v=20261228a';
+import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261228a';
 import {
   clearUnlockedCourseMemory,
   fetchCourseCatalog,
@@ -24,14 +24,14 @@ import {
   getUnlockedCourseFromMemory,
   isValidOucEmail,
   unlockPasswordCourse
-} from './supabaseClient.js?v=20261227d';
+} from './supabaseClient.js?v=20261228a';
 import {
   initAuthUI,
   openPasswordResetModal,
   showAuthChecking,
   showAuthPortal,
   showMainAppShell
-} from './authUI.js?v=20261227d';
+} from './authUI.js?v=20261228a';
 
 const LOCAL_LATEX_URL = 'http://127.0.0.1:8765';
 const PAGE_SIZE = 15;
@@ -90,6 +90,8 @@ let localLatexAvailable = false;
 let eventsBound = false;
 let activeUserId = null;
 let bankLoaded = false;
+let floatingBasketOpen = false;
+let floatingBasketBottomPx = null;
 
 function getEffectiveCourseTypeOrder() {
   return Array.isArray(ACTIVE_COURSE?.type_order) && ACTIVE_COURSE.type_order.length
@@ -541,6 +543,173 @@ function updateGlobalStats() {
   document.getElementById('stat-mastered').innerHTML = `${masteredCount}<small>道</small>`;
   document.getElementById('stat-wrong').innerHTML = `${wrongCount}<small>道</small>`;
   document.getElementById('stat-basket').innerHTML = `${basketItems.length}<small>题 · ${basketScore}分</small>`;
+
+  renderFloatingBasket();
+}
+
+// ---- Floating Vertically Draggable Question Basket (悬浮可移动试题篮) ----
+function clampFloatingBasketPosition() {
+  const root = document.getElementById('floating-basket-root');
+  if (!root || floatingBasketBottomPx === null) return;
+  const isMobile = window.innerWidth <= 860;
+  const minBottom = isMobile ? 64 : 18;
+  const maxBottom = Math.max(minBottom + 20, window.innerHeight - 125);
+  floatingBasketBottomPx = Math.min(maxBottom, Math.max(minBottom, floatingBasketBottomPx));
+  root.style.bottom = `${floatingBasketBottomPx}px`;
+}
+
+function renderFloatingBasket() {
+  const root = document.getElementById('floating-basket-root');
+  if (!root) return;
+
+  const shouldShow = Boolean(activeUserId && bankLoaded && activeTab !== 'builder');
+  root.classList.toggle('hidden', !shouldShow);
+  if (!shouldShow) return;
+
+  clampFloatingBasketPosition();
+
+  const items = store.getPaperItems().filter(it => QUESTION_BY_ID.has(it.id));
+  const totalScore = items.reduce((s, it) => s + (Number(it.score) || 0), 0);
+  const summaryText = `${items.length} 题 · ${totalScore} 分`;
+
+  const pill = document.getElementById('floating-basket-toggle');
+  const pillCount = document.getElementById('fb-pill-count');
+  const pillArrow = document.getElementById('fb-pill-arrow');
+  const panel = document.getElementById('floating-basket-panel');
+  const panelSummary = document.getElementById('fb-panel-summary');
+  const listEl = document.getElementById('fb-panel-list');
+
+  if (pill) pill.classList.toggle('has-items', items.length > 0);
+  if (pillCount) pillCount.textContent = summaryText;
+  if (pillArrow) pillArrow.textContent = floatingBasketOpen ? '▾' : '▴';
+  if (panel) panel.classList.toggle('hidden', !floatingBasketOpen);
+  if (panelSummary) {
+    panelSummary.textContent = summaryText;
+    panelSummary.classList.toggle('full', totalScore === 100 && items.length > 0);
+  }
+
+  if (!floatingBasketOpen || !listEl) return;
+
+  if (!items.length) {
+    listEl.innerHTML = `<div class="fb-empty">试题篮目前为空。<br>刷题时点击卡片右下角「+ 选入组卷」，即可随时在这里查看并一键移出已选题目。</div>`;
+    return;
+  }
+
+  listEl.innerHTML = items.map((it, idx) => {
+    const q = QUESTION_BY_ID.get(it.id);
+    if (!q) return '';
+    const snippet = stripLatexPreview(
+      ACTIVE_COURSE.bilingual && bilingualMode === 'zh' && q.stem_zh ? q.stem_zh : q.stem,
+      58
+    );
+    return `
+      <div class="fb-item">
+        <div class="fb-item-info">
+          <div class="fb-item-meta">
+            <strong>#${idx + 1}</strong>
+            <span>${escapeHtml(formatPaperBadge(q))}</span>
+            <span>· ${escapeHtml(q.question_type)}</span>
+            <span>· ${it.score}分</span>
+          </div>
+          <div class="fb-item-stem">${escapeHtml(snippet)}</div>
+        </div>
+        <button type="button" class="fb-remove-btn" data-fb-remove="${escapeHtml(q.id)}" title="从试题篮移出本题">× 移出</button>
+      </div>
+    `;
+  }).join('');
+}
+
+function initFloatingBasketEvents() {
+  const root = document.getElementById('floating-basket-root');
+  const toggleBtn = document.getElementById('floating-basket-toggle');
+  const closeBtn = document.getElementById('fb-close-btn');
+  const clearBtn = document.getElementById('fb-clear-btn');
+  const gotoBtn = document.getElementById('fb-goto-builder-btn');
+  const listEl = document.getElementById('fb-panel-list');
+
+  if (!root || !toggleBtn) return;
+
+  // Vertical drag along right screen edge (mouse + touch via Pointer Events)
+  let dragStartY = 0;
+  let dragStartBottom = 24;
+  let isDragging = false;
+  let didMove = false;
+
+  toggleBtn.addEventListener('pointerdown', e => {
+    if (e.button && e.button !== 0) return;
+    isDragging = true;
+    didMove = false;
+    dragStartY = e.clientY;
+    const rect = root.getBoundingClientRect();
+    dragStartBottom = Math.max(18, window.innerHeight - rect.bottom);
+    try { toggleBtn.setPointerCapture(e.pointerId); } catch {}
+  });
+
+  toggleBtn.addEventListener('pointermove', e => {
+    if (!isDragging) return;
+    const dy = dragStartY - e.clientY; // positive when dragging upward
+    if (!didMove && Math.abs(dy) >= 6) {
+      didMove = true;
+      root.classList.add('dragging');
+    }
+    if (didMove) {
+      floatingBasketBottomPx = dragStartBottom + dy;
+      clampFloatingBasketPosition();
+    }
+  });
+
+  const endDrag = e => {
+    if (!isDragging) return;
+    isDragging = false;
+    root.classList.remove('dragging');
+    try { toggleBtn.releasePointerCapture(e.pointerId); } catch {}
+    if (!didMove) {
+      floatingBasketOpen = !floatingBasketOpen;
+      renderFloatingBasket();
+    }
+  };
+  toggleBtn.addEventListener('pointerup', endDrag);
+  toggleBtn.addEventListener('pointercancel', endDrag);
+  toggleBtn.addEventListener('click', e => {
+    if (e.detail === 0) {
+      floatingBasketOpen = !floatingBasketOpen;
+      renderFloatingBasket();
+    }
+  });
+
+  closeBtn?.addEventListener('click', () => {
+    floatingBasketOpen = false;
+    renderFloatingBasket();
+  });
+
+  clearBtn?.addEventListener('click', () => {
+    const items = store.getPaperItems().filter(it => QUESTION_BY_ID.has(it.id));
+    if (!items.length) return;
+    if (!confirm(`确定清空当前试题篮中的全部 ${items.length} 道题目吗？`)) return;
+    store.clearPaper();
+    renderFloatingBasket();
+    if (activeTab === 'practice') renderPracticeView();
+    else if (activeTab === 'wrong') renderWrongView();
+    else if (activeTab === 'knowledge') renderKnowledgeSection();
+    showToast('已清空试题篮');
+  });
+
+  gotoBtn?.addEventListener('click', () => {
+    floatingBasketOpen = false;
+    switchTab('builder');
+  });
+
+  listEl?.addEventListener('click', e => {
+    const rmBtn = e.target.closest('[data-fb-remove]');
+    if (!rmBtn) return;
+    const id = rmBtn.dataset.fbRemove;
+    store.removeFromPaper(id);
+    renderFloatingBasket();
+    if (activeTab === 'practice') renderPracticeView();
+    else if (activeTab === 'wrong') renderWrongView();
+    else if (activeTab === 'knowledge') renderKnowledgeSection();
+    showToast('已从试题篮移出本题');
+  });
 }
 
 // ---- Sidebar Filters Rendering ----
@@ -1469,10 +1638,12 @@ function switchTab(tab) {
   } else if (tab === 'wrong') {
     renderWrongView();
   } else if (tab === 'builder') {
+    floatingBasketOpen = false;
     syncBuilderConfigInputs();
     renderSmartKPCheckboxes();
     renderBuilderBasketAndPreview();
   }
+  renderFloatingBasket();
 }
 
 // ---- Global Event Delegation ----
@@ -2102,7 +2273,10 @@ function bindEvents() {
 
   window.addEventListener('resize', () => {
     if (activeTab === 'builder') applyPreviewScale();
+    clampFloatingBasketPosition();
   });
+
+  initFloatingBasketEvents();
 
   // Mobile Filter Drawer Controls
   const openMobileFilter = () => {
@@ -2230,6 +2404,8 @@ function bindEvents() {
 function handleSignedOut(notice = '') {
   activeUserId = null;
   bankLoaded = false;
+  floatingBasketOpen = false;
+  document.getElementById('floating-basket-root')?.classList.add('hidden');
   clearUnlockedCourseMemory();
   ALL_PAPERS = [];
   ALL_QUESTIONS = [];
@@ -2282,6 +2458,7 @@ async function handleSignedIn(session) {
 
     await activateCourse(defaultCourse);
     bankLoaded = true;
+    renderFloatingBasket();
     checkLocalLatexServer();
   } catch (err) {
     console.error('Failed to load protected question bank:', err);
