@@ -4288,3 +4288,706 @@ html[data-theme="dark"] .notes-mobile-hint {
     font-size: 17px;
   }
 }
+
+
+/* ==========================================================================
+   Interactive Radiating Mind-Map Atlas (知识点考频图谱 · 思维导图树状发散)
+   ========================================================================== */
+
+.mm-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mm-header-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+
+.mm-breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.mm-crumb {
+  border: none;
+  background: transparent;
+  padding: 3px 7px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+
+button.mm-crumb:hover {
+  background: var(--bg-subtle);
+  color: var(--navy-900);
+}
+
+.mm-crumb.active {
+  background: var(--navy-100);
+  color: var(--navy-900);
+  cursor: default;
+}
+
+.mm-crumb-sep {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.mm-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+/* Quick sibling chapter switcher when drilled into a branch */
+.mm-sibling-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.mm-sibling-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.mm-sibling-pill span {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
+.mm-sibling-pill:hover {
+  border-color: var(--mm-accent, var(--navy-700));
+  color: var(--navy-900);
+}
+
+.mm-sibling-pill.active {
+  background: var(--mm-accent, var(--navy-800));
+  border-color: var(--mm-accent, var(--navy-800));
+  color: #ffffff;
+}
+
+.mm-sibling-pill.active span {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+/* Academic Dot-Grid Mind-Map Canvas */
+.mm-stage {
+  position: relative;
+  background-color: var(--bg-surface);
+  background-image: radial-gradient(rgba(15, 23, 42, 0.085) 1px, transparent 1px);
+  background-size: 20px 20px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  padding: 28px 24px;
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.mm-svg-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Overview: Bilateral Left <- Root -> Right Radiating Tree */
+.mm-stage-overview {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(240px, 280px) minmax(220px, 1fr);
+  column-gap: 64px;
+  align-items: center;
+  min-height: 440px;
+}
+
+.mm-col {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.mm-col-center {
+  align-items: center;
+  justify-content: center;
+}
+
+/* Branch Mode: Focused Chapter Trunk -> Radiating KP Leaves */
+.mm-stage-branch {
+  display: grid;
+  grid-template-columns: minmax(250px, 310px) minmax(0, 1fr);
+  column-gap: 72px;
+  align-items: center;
+  min-height: 360px;
+}
+
+/* Full Tree Mode: Root -> Chapters -> Leaves */
+.mm-stage-full {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  column-gap: 52px;
+  align-items: center;
+}
+
+.mm-full-branches {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+}
+
+.mm-full-row {
+  display: grid;
+  grid-template-columns: minmax(210px, 260px) minmax(0, 1fr);
+  column-gap: 52px;
+  align-items: center;
+}
+
+.mm-full-branch-cell,
+.mm-full-leaves-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* Branch Accent Palettes */
+.mm-tone-navy   { --mm-accent: #1d4ed8; --mm-soft: #eff6ff; --mm-border: #93c5fd; }
+.mm-tone-teal   { --mm-accent: #0f766e; --mm-soft: #f0fdfa; --mm-border: #99f6e4; }
+.mm-tone-indigo { --mm-accent: #4338ca; --mm-soft: #eef2ff; --mm-border: #a5b4fc; }
+.mm-tone-amber  { --mm-accent: #b45309; --mm-soft: #fffbeb; --mm-border: #fcd34d; }
+.mm-tone-sky    { --mm-accent: #0369a1; --mm-soft: #f0f9ff; --mm-border: #7dd3fc; }
+.mm-tone-slate  { --mm-accent: #475569; --mm-soft: #f8fafc; --mm-border: #cbd5e1; }
+
+/* Level 0: Root Hub Node */
+.mm-root-node {
+  width: 100%;
+  background: linear-gradient(150deg, var(--navy-900) 0%, #174185 100%);
+  color: #ffffff;
+  border-radius: 16px;
+  padding: 20px 18px;
+  text-align: center;
+  box-shadow: 0 12px 28px rgba(12, 35, 64, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+button.mm-root-node {
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+button.mm-root-node:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 16px 32px rgba(12, 35, 64, 0.28);
+}
+
+.mm-root-node.compact {
+  padding: 15px 12px;
+}
+
+.mm-root-kicker {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  margin-bottom: 8px;
+}
+
+.mm-root-title {
+  margin: 0 0 6px;
+  font-family: var(--font-serif);
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.mm-root-node.compact .mm-root-title {
+  font-size: 16px;
+}
+
+.mm-root-stats {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.mm-root-progress {
+  margin-top: 12px;
+}
+
+.mm-root-progress-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  overflow: hidden;
+  margin-bottom: 5px;
+}
+
+.mm-root-progress-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #60a5fa;
+}
+
+.mm-root-progress small {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.mm-root-tip {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.22);
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.84);
+}
+
+/* Level 1: Chapter Branch Nodes */
+.mm-branch-node {
+  width: 100%;
+  text-align: left;
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-light);
+  border-left: 4px solid var(--mm-accent);
+  border-radius: 12px;
+  padding: 13px 14px;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+.mm-branch-node:hover,
+.mm-branch-node.is-active {
+  transform: translateY(-2px);
+  border-color: var(--mm-accent);
+  background: var(--mm-soft);
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.09);
+}
+
+.mm-branch-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.mm-branch-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--navy-900);
+  line-height: 1.4;
+}
+
+.mm-branch-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-bottom: 7px;
+}
+
+.mm-branch-cue {
+  margin-top: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--mm-accent);
+}
+
+.mm-count-pill {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--navy-800);
+  border: 1px solid var(--border-light);
+  white-space: nowrap;
+}
+
+.mm-count-pill.hot {
+  background: #fef3c7;
+  color: #b45309;
+  border-color: #fde68a;
+}
+
+.mm-wrong-tag {
+  color: var(--amber-600);
+  font-weight: 600;
+}
+
+.mm-summary-chip {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--mm-soft);
+  color: var(--mm-accent);
+  border: 1px solid var(--mm-border);
+  font-weight: 600;
+}
+
+.mm-progress-track {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+}
+
+.mm-progress-track.thin {
+  height: 4px;
+}
+
+.mm-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--mm-accent);
+  transition: width 0.25s ease;
+}
+
+/* Branch Mode Left Trunk Card */
+.mm-trunk-node {
+  background: var(--mm-soft);
+  border: 2px solid var(--mm-accent);
+  border-radius: 14px;
+  padding: 18px 18px;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.08);
+}
+
+.mm-trunk-badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--mm-accent);
+  color: #ffffff;
+  margin-bottom: 8px;
+}
+
+.mm-trunk-title {
+  margin: 0 0 6px;
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--navy-900);
+  line-height: 1.38;
+}
+
+.mm-trunk-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  margin-bottom: 10px;
+}
+
+.mm-trunk-sub {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.mm-trunk-actions {
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Level 2: Leaf Knowledge Point Nodes */
+.mm-leaf-node {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-light);
+  border-left: 3.5px solid var(--mm-accent);
+  border-radius: 11px;
+  padding: 11px 13px;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: all 0.15s ease;
+}
+
+.mm-leaf-node:hover {
+  border-color: var(--mm-accent);
+  background: var(--mm-soft);
+  transform: translateX(3px);
+}
+
+.mm-leaf-node.is-active {
+  border-color: var(--mm-accent);
+  background: var(--mm-soft);
+  box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.14);
+}
+
+.mm-leaf-node.is-dimmed {
+  opacity: 0.72;
+}
+
+.mm-leaf-node.is-dimmed:hover {
+  opacity: 1;
+}
+
+.mm-leaf-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.mm-leaf-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.mm-leaf-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--navy-900);
+  line-height: 1.4;
+}
+
+.mm-leaf-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.mm-leaf-side-actions {
+  flex-shrink: 0;
+}
+
+.mm-leaf-hint-bar {
+  text-align: center;
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-med);
+  background: var(--bg-surface);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+/* Level 3: Leaf Detail Panel (Matching Questions + Knowledge Summary Jump) */
+.mm-leaf-detail {
+  background: var(--bg-surface);
+  border: 1.5px solid var(--mm-accent, var(--navy-700));
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  box-shadow: var(--shadow-md);
+  animation: toastIn 0.18s ease-out;
+}
+
+.mm-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.mm-detail-kicker {
+  display: inline-block;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--mm-accent);
+  margin-bottom: 4px;
+}
+
+.mm-detail-title {
+  margin: 0 0 4px;
+  font-size: 17.5px;
+  font-weight: 800;
+  color: var(--navy-900);
+}
+
+.mm-detail-sub {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.mm-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.mm-detail-more {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border-light);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+/* Dark Mode Mind-Map Theme */
+html[data-theme="dark"] .mm-tone-navy   { --mm-accent: #60a5fa; --mm-soft: #142244; --mm-border: #1e40af; }
+html[data-theme="dark"] .mm-tone-teal   { --mm-accent: #2dd4bf; --mm-soft: #103234; --mm-border: #115e59; }
+html[data-theme="dark"] .mm-tone-indigo { --mm-accent: #818cf8; --mm-soft: #1c1d45; --mm-border: #3730a3; }
+html[data-theme="dark"] .mm-tone-amber  { --mm-accent: #fbbf24; --mm-soft: #2e200a; --mm-border: #92400e; }
+html[data-theme="dark"] .mm-tone-sky    { --mm-accent: #38bdf8; --mm-soft: #0f2940; --mm-border: #075985; }
+html[data-theme="dark"] .mm-tone-slate  { --mm-accent: #94a3b8; --mm-soft: #182235; --mm-border: #334155; }
+
+html[data-theme="dark"] .mm-stage {
+  background-color: #0e1629;
+  background-image: radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+  border-color: #24324d;
+}
+
+html[data-theme="dark"] .mm-root-node {
+  background: linear-gradient(150deg, #102447 0%, #1d4ed8 100%);
+}
+
+html[data-theme="dark"] .mm-branch-node,
+html[data-theme="dark"] .mm-leaf-node {
+  background: #131d33;
+  border-color: #24324d;
+  border-left-color: var(--mm-accent);
+}
+
+html[data-theme="dark"] .mm-branch-node:hover,
+html[data-theme="dark"] .mm-branch-node.is-active,
+html[data-theme="dark"] .mm-leaf-node:hover,
+html[data-theme="dark"] .mm-leaf-node.is-active {
+  background: var(--mm-soft);
+  border-color: var(--mm-accent);
+}
+
+html[data-theme="dark"] .mm-branch-title,
+html[data-theme="dark"] .mm-leaf-title,
+html[data-theme="dark"] .mm-trunk-title,
+html[data-theme="dark"] .mm-detail-title {
+  color: #f1f5f9;
+}
+
+html[data-theme="dark"] .mm-count-pill {
+  background: #1a2744;
+  color: #cbd5e1;
+  border-color: #2c3f66;
+}
+
+html[data-theme="dark"] .mm-count-pill.hot {
+  background: #3d2809;
+  color: #fcd34d;
+  border-color: #854d0e;
+}
+
+html[data-theme="dark"] .mm-progress-track {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+html[data-theme="dark"] .mm-crumb.active {
+  background: #1a2b4c;
+  color: #bfdbfe;
+}
+
+/* Responsive Mobile Tree Layout (<= 860px) */
+@media (max-width: 860px) {
+  .mm-stage {
+    padding: 16px 12px;
+  }
+  .mm-stage-overview {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 14px;
+    min-height: auto;
+  }
+  .mm-col-center {
+    order: -1;
+  }
+  .mm-col-left,
+  .mm-col-right {
+    padding-left: 24px;
+    gap: 10px;
+  }
+  .mm-stage-branch {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 16px;
+    min-height: auto;
+  }
+  .mm-col-leaves {
+    padding-left: 24px;
+    gap: 10px;
+  }
+  .mm-stage-full {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 14px;
+  }
+  .mm-full-row {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 10px;
+    padding-left: 20px;
+  }
+  .mm-full-leaves-cell {
+    padding-left: 20px;
+  }
+  .mm-leaf-node {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .mm-leaf-side-actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+  .mm-leaf-detail {
+    padding: 14px 12px;
+  }
+}

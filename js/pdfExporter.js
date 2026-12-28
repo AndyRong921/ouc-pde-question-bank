@@ -9,7 +9,7 @@
  * a true multi-page A4 PDF via `jsPDF` that downloads directly in the browser.
  */
 
-import { renderPaginatedExam } from './examPreview.js?v=20261229f';
+import { renderPaginatedExam } from './examPreview.js?v=20261229g';
 
 const SCRIPT_SOURCES = {
   jspdf: [

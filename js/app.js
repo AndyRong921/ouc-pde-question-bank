@@ -11,12 +11,13 @@
  * - Dark Mode (preserving pure white A4 paper & blue answers), Cloud Sync, Campus Anonymous Top 20
  */
 
-import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229f';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229f';
-import { makeDefaultHeader, store } from './store.js?v=20261229f';
-import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229f';
-import { generateDirectExamPdfBlob } from './pdfExporter.js?v=20261229f';
-import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229f';
+import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229g';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229g';
+import { makeDefaultHeader, store } from './store.js?v=20261229g';
+import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229g';
+import { generateDirectExamPdfBlob } from './pdfExporter.js?v=20261229g';
+import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229g';
+import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229g';
 import {
   clearUnlockedCourseMemory,
   fetchCourseCatalog,
@@ -26,14 +27,14 @@ import {
   getUnlockedCourseFromMemory,
   isValidOucEmail,
   unlockPasswordCourse
-} from './supabaseClient.js?v=20261229f';
+} from './supabaseClient.js?v=20261229g';
 import {
   initAuthUI,
   openPasswordResetModal,
   showAuthChecking,
   showAuthPortal,
   showMainAppShell
-} from './authUI.js?v=20261229f';
+} from './authUI.js?v=20261229g';
 
 const LOCAL_LATEX_URL = 'http://127.0.0.1:8765';
 const PAGE_SIZE = 15;
@@ -61,6 +62,8 @@ let ALL_TYPES = [];
 
 let activeTab = 'practice';
 let knowledgeSubTab = 'map'; // 'map' | 'top-wrong' | 'top-freq'
+let kpMapViewMode = 'mindmap'; // 'mindmap' | 'list'
+let mindMapState = { mode: 'overview', chapter: null, kp: null, showAllQuestions: false };
 let campusTopWrong = null;
 let campusTopWrongLoading = false;
 let bankFromCache = false;
@@ -168,6 +171,12 @@ function applyTheme(theme) {
     }
     btn.title = isDark ? '切换为浅色纸张模式' : '切换为深色护眼模式（熬夜刷题推荐）';
   });
+
+  // Redraw SVG mind-map connectors immediately with matching light/dark palette
+  const mmStage = document.getElementById('mm-stage');
+  if (mmStage) {
+    requestAnimationFrame(() => drawMindMapConnectors(mmStage));
+  }
 }
 
 function initThemeToggle() {
@@ -420,6 +429,7 @@ async function activateCourse(courseMeta, { preloadedRecord = null, forceRefresh
   };
   wrongFilter = { chapter: 'ALL', type: 'ALL' };
   smartSelectedKPs.clear();
+  mindMapState = { mode: 'overview', chapter: null, kp: null, showAllQuestions: false };
   revealedIds.clear();
   cardLangOverrides.clear();
   currentPage = 1;
@@ -1485,7 +1495,9 @@ function renderMedalLabel(rank) {
 }
 
 function renderKnowledgeSection() {
+  const mindMapRoot = document.getElementById('kp-mindmap-root');
   const mapGrid = document.getElementById('kp-dashboard-grid');
+  const mapModeSwitch = document.getElementById('kp-map-mode-switch');
   const lbPanel = document.getElementById('campus-leaderboard-panel');
   const refreshBtn = document.getElementById('btn-refresh-top-wrong');
   const addTopBtn = document.getElementById('btn-top-to-paper');
@@ -1495,15 +1507,38 @@ function renderKnowledgeSection() {
   });
 
   if (knowledgeSubTab === 'map') {
-    mapGrid.classList.remove('hidden');
     lbPanel.classList.add('hidden');
     refreshBtn.classList.add('hidden');
     addTopBtn.classList.add('hidden');
-    renderKnowledgeDashboard();
+    mapModeSwitch?.classList.remove('hidden');
+    document.querySelectorAll('#kp-map-mode-switch [data-map-view]').forEach(b => {
+      b.classList.toggle('active', b.dataset.mapView === kpMapViewMode);
+    });
+
+    if (kpMapViewMode === 'mindmap') {
+      mindMapRoot?.classList.remove('hidden');
+      mapGrid.classList.add('hidden');
+      renderKnowledgeMindMap(mindMapRoot, {
+        course: ACTIVE_COURSE,
+        chapterTree: CHAPTER_KP_TREE,
+        allQuestions: ALL_QUESTIONS,
+        store,
+        smartSelectedKPs,
+        summarySections: PDE_NOTES_SECTIONS,
+        state: mindMapState,
+        buildQuestionCardHTML
+      });
+    } else {
+      mindMapRoot?.classList.add('hidden');
+      mapGrid.classList.remove('hidden');
+      renderKnowledgeDashboard();
+    }
     return;
   }
 
+  mindMapRoot?.classList.add('hidden');
   mapGrid.classList.add('hidden');
+  mapModeSwitch?.classList.add('hidden');
   lbPanel.classList.remove('hidden');
   refreshBtn.classList.toggle('hidden', knowledgeSubTab !== 'top-wrong');
 
@@ -2427,7 +2462,168 @@ function bindEvents() {
     }
   });
 
-  // Knowledge Map View clicks
+  // Knowledge Map View clicks (Mind-Map + List toggle)
+  document.getElementById('kp-map-mode-switch')?.addEventListener('click', e => {
+    const btn = e.target.closest('[data-map-view]');
+    if (!btn) return;
+    kpMapViewMode = btn.dataset.mapView === 'list' ? 'list' : 'mindmap';
+    renderKnowledgeSection();
+  });
+
+  const mindMapRootEl = document.getElementById('kp-mindmap-root');
+  mindMapRootEl?.addEventListener('input', handleNoteInput);
+  mindMapRootEl?.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const leafEl = e.target.closest('[data-mm-open-leaf]');
+    if (leafEl && !e.target.closest('button')) {
+      e.preventDefault();
+      leafEl.click();
+    }
+  });
+  mindMapRootEl?.addEventListener('click', e => {
+    // 1. Pin/unpin smart exam KP inside mind-map
+    const smartBtn = e.target.closest('[data-mm-toggle-smart]');
+    if (smartBtn) {
+      e.stopPropagation();
+      const kp = smartBtn.dataset.mmToggleSmart;
+      if (smartSelectedKPs.has(kp)) smartSelectedKPs.delete(kp);
+      else smartSelectedKPs.add(kp);
+      renderKnowledgeSection();
+      showToast(smartSelectedKPs.has(kp) ? `已勾选「${kp}」为组卷重点` : `已取消「${kp}」`);
+      return;
+    }
+
+    // 2. Jump directly to matching section in「笔记与总结」
+    const summaryJump = e.target.closest('[data-mm-jump-summary]');
+    if (summaryJump) {
+      const secId = summaryJump.dataset.mmJumpSummary;
+      summarySubTab = 'summary';
+      summaryFilterGroup = 'all';
+      summarySearchQuery = '';
+      const sInp = document.getElementById('summary-search-input');
+      if (sInp) sInp.value = '';
+      document.querySelectorAll('#summary-filter-pills .summary-pill').forEach(p => {
+        p.classList.toggle('active', p.dataset.summaryGroup === 'all');
+      });
+      switchTab('summary');
+      requestAnimationFrame(() => {
+        const target = document.getElementById(`sec-${secId}`);
+        if (target) {
+          const details = target.querySelector('.summary-sec-collapse');
+          if (details) details.open = true;
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      });
+      return;
+    }
+
+    // 3. Jump to practice filtered to a specific KP leaf
+    const pracKp = e.target.closest('[data-mm-practice-kp]');
+    if (pracKp) {
+      filterState.kp = pracKp.dataset.mmPracticeKp;
+      filterState.chapter = 'ALL';
+      currentPage = 1;
+      focusIndex = 0;
+      renderFilterSidebar();
+      switchTab('practice');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    // 4. Jump to practice filtered to a chapter branch
+    const pracCh = e.target.closest('[data-mm-practice-chapter]');
+    if (pracCh) {
+      filterState.chapter = pracCh.dataset.mmPracticeChapter;
+      filterState.kp = 'ALL';
+      currentPage = 1;
+      focusIndex = 0;
+      renderFilterSidebar();
+      switchTab('practice');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    // 5. Add leaf questions to basket
+    const addLeafBtn = e.target.closest('[data-mm-add-leaf-paper]');
+    if (addLeafBtn) {
+      const kp = addLeafBtn.dataset.mmAddLeafPaper;
+      const qs = ALL_QUESTIONS.filter(q => (q.knowledge_points || []).includes(kp));
+      let added = 0;
+      qs.slice(0, 15).forEach(q => {
+        if (!store.isInPaper(q.id)) {
+          store.toggleInPaper(q);
+          added++;
+        }
+      });
+      renderFloatingBasket();
+      renderKnowledgeSection();
+      showToast(added ? `已将「${kp}」中的 ${added} 道题加入试题篮` : '该考点的题目已全部在试题篮中');
+      return;
+    }
+
+    // 6. Expand all questions inside leaf detail panel
+    if (e.target.closest('[data-mm-show-all-qs]')) {
+      mindMapState.showAllQuestions = true;
+      renderKnowledgeSection();
+      return;
+    }
+
+    // 7. Close leaf detail panel
+    if (e.target.closest('[data-mm-close-leaf]')) {
+      mindMapState.kp = null;
+      mindMapState.showAllQuestions = false;
+      renderKnowledgeSection();
+      return;
+    }
+
+    // 8. Switch mind-map mode (overview / full)
+    const modeBtn = e.target.closest('[data-mm-mode]');
+    if (modeBtn) {
+      const nextMode = modeBtn.dataset.mmMode || 'overview';
+      mindMapState.mode = nextMode;
+      if (nextMode === 'overview') {
+        mindMapState.chapter = null;
+        mindMapState.kp = null;
+        mindMapState.showAllQuestions = false;
+      }
+      renderKnowledgeSection();
+      return;
+    }
+
+    // 9. Click a chapter branch -> drill into its concrete leaves
+    const branchBtn = e.target.closest('[data-mm-open-branch]');
+    if (branchBtn) {
+      const chName = branchBtn.dataset.mmOpenBranch;
+      mindMapState.mode = 'branch';
+      mindMapState.chapter = chName;
+      mindMapState.kp = null;
+      mindMapState.showAllQuestions = false;
+      renderKnowledgeSection();
+      return;
+    }
+
+    // 10. Click a KP leaf -> show corresponding questions + summary jump right below
+    const leafEl = e.target.closest('[data-mm-open-leaf]');
+    if (leafEl) {
+      const kpName = leafEl.dataset.mmOpenLeaf;
+      const chName = leafEl.dataset.mmLeafChapter || mindMapState.chapter;
+      if (mindMapState.mode === 'overview') {
+        mindMapState.mode = 'branch';
+      }
+      mindMapState.chapter = chName;
+      mindMapState.kp = kpName;
+      mindMapState.showAllQuestions = false;
+      renderKnowledgeSection();
+      requestAnimationFrame(() => {
+        document.getElementById('mm-leaf-detail')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+      return;
+    }
+
+    // 11. Delegate question card clicks inside leaf detail panel (reveal answer, wrong bank, basket, mastery)
+    handleCardClick(e);
+  });
+
   document.getElementById('kp-dashboard-grid').addEventListener('click', e => {
     const smartBtn = e.target.closest('[data-toggle-smart-kp]');
     if (smartBtn) {

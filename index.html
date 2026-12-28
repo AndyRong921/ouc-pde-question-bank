@@ -17,8 +17,8 @@
   </script>
   <!-- Local vendored KaTeX (falls back to jsDelivr CDN automatically if needed) -->
   <link rel="stylesheet" href="./assets/katex/katex.min.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css';">
-  <link rel="stylesheet" href="./css/style.css?v=20261229f">
-  <link rel="stylesheet" href="./css/exam-print.css?v=20261229f">
+  <link rel="stylesheet" href="./css/style.css?v=20261229g">
+  <link rel="stylesheet" href="./css/exam-print.css?v=20261229g">
 </head>
 <body>
   <!-- ================= OUC (@stu.ouc.edu.cn) AUTHENTICATION PORTAL ================= -->
@@ -329,12 +329,17 @@
             </div>
           </div>
           <div class="toolbar-right">
+            <div class="segmented" id="kp-map-mode-switch" title="切换思维导图树状视图或卡片列表视图">
+              <button type="button" class="active" data-map-view="mindmap">思维导图</button>
+              <button type="button" data-map-view="list">卡片列表</button>
+            </div>
             <button class="btn btn-sm hidden" id="btn-refresh-top-wrong">刷新榜单</button>
             <button class="btn btn-sm btn-blue hidden" id="btn-top-to-paper">将上榜难题加入组卷</button>
             <button class="btn btn-primary btn-sm" id="btn-goto-builder-from-kp">前往一键组卷 →</button>
           </div>
         </div>
-        <div class="kp-dashboard-grid" id="kp-dashboard-grid"></div>
+        <div id="kp-mindmap-root"></div>
+        <div class="kp-dashboard-grid hidden" id="kp-dashboard-grid"></div>
         <div id="campus-leaderboard-panel" class="hidden"></div>
       </section>
 
@@ -732,6 +737,6 @@
   <!-- Local vendored KaTeX + Supabase JS SDK (with CDN fallback) -->
   <script src="./assets/katex/katex.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js';document.head.appendChild(s);"></script>
   <script src="./assets/supabase/supabase.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js';document.head.appendChild(s);"></script>
-  <script type="module" src="./js/app.js?v=20261229f"></script>
+  <script type="module" src="./js/app.js?v=20261229g"></script>
 </body>
 </html>
