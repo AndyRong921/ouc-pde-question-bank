@@ -433,6 +433,16 @@
   color: #111111 !important;
 }
 
+.a4-sheet .md-blockquote {
+  margin: 4pt 0;
+  padding: 5pt 8pt;
+  border-left: 2pt solid #334155 !important;
+  background: #f8fafc !important;
+  color: #111111 !important;
+  font-size: 9.8pt;
+  line-height: 1.55;
+}
+
 /* Page Footer matching 2023A: +-------------数学物理方程------- 第 1 页 共 2 页 + */
 .exam-page-footer {
   position: absolute;

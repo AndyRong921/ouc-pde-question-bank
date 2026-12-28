@@ -1,10 +1,12 @@
 /**
- * Mixed Chinese/English prose + Markdown (code blocks, inline code, tables, lists)
+ * Mixed Chinese/English prose + Markdown (code blocks, inline code, tables, blockquotes, subheadings, lists)
  * + LaTeX math renderer powered by KaTeX.
  *
- * CRITICAL: Protects fenced code blocks (```...```) and inline code (`...`) BEFORE
- * splitting $...$ / $$...$$ math so R/Stan `$` operators (e.g. `df$Mean`) never
- * trigger accidental KaTeX parsing!
+ * CRITICAL:
+ * - Protects fenced code blocks (```...```) and inline code (`...`) BEFORE splitting $...$ / $$...$$ math
+ *   so R/Stan `$` operators (e.g. `df$Mean`) never trigger accidental KaTeX parsing.
+ * - Splits Markdown table rows ONLY on `|` outside `$...$` math and `` `...` `` inline code so
+ *   expressions like `$u|_{\partial\Omega}$` or `$|\nabla u|^2$` never break table columns!
  */
 
 export function escapeHtml(str) {
@@ -37,6 +39,51 @@ function renderKatexExpr(expr, displayMode) {
   return `<span class="${cls}">${escapeHtml(expr)}</span>`;
 }
 
+/**
+ * Split a Markdown table row by unescaped `|` characters that lie OUTSIDE `$...$` math and inline code.
+ */
+function splitTableRow(row) {
+  const trimmed = String(row || '').trim().replace(/^\|/, '').replace(/\|$/, '');
+  const cells = [];
+  let cur = '';
+  let inMath = false;
+  let inCode = false;
+
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    const prev = i > 0 ? trimmed[i - 1] : '';
+
+    if (ch === '`' && !inMath) {
+      inCode = !inCode;
+      cur += ch;
+      continue;
+    }
+    if (ch === '$' && !inCode && prev !== '\\') {
+      if (trimmed[i + 1] === '$') {
+        cur += '$$';
+        i++;
+        continue;
+      }
+      inMath = !inMath;
+      cur += ch;
+      continue;
+    }
+    if (ch === '\\' && trimmed[i + 1] === '|' && !inMath && !inCode) {
+      cur += '|';
+      i++;
+      continue;
+    }
+    if (ch === '|' && !inMath && !inCode) {
+      cells.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
 function extractMarkdownTables(text, renderCell) {
   const lines = text.split('\n');
   const out = [];
@@ -53,19 +100,11 @@ function extractMarkdownTables(text, renderCell) {
       /^\s*\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/.test(next);
 
     if (isTableHeader) {
-      const parseRow = r =>
-        r
-          .trim()
-          .replace(/^\|/, '')
-          .replace(/\|$/, '')
-          .split('|')
-          .map(c => c.trim());
-
-      const headers = parseRow(line);
+      const headers = splitTableRow(line);
       i += 2;
       const bodyRows = [];
       while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
-        bodyRows.push(parseRow(lines[i]));
+        bodyRows.push(splitTableRow(lines[i]));
         i++;
       }
 
@@ -85,9 +124,49 @@ function extractMarkdownTables(text, renderCell) {
   return { text: out.join('\n'), tables };
 }
 
+function extractBlockStructures(text, renderInner) {
+  const lines = text.split('\n');
+  const out = [];
+  const blocks = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Blockquotes: consecutive lines starting with `> `
+    if (/^\s*>\s?/.test(line)) {
+      const quoteLines = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^\s*>\s?/, ''));
+        i++;
+      }
+      const idx = blocks.length;
+      blocks.push(`<div class="md-blockquote">${renderInner(quoteLines.join('\n'))}</div>`);
+      out.push(`\uE008BLK_${idx}\uE009`);
+      continue;
+    }
+
+    // Subheadings: `### ...` or `#### ...` (supports inline $...$ math inside headings!)
+    const hMatch = line.match(/^#{3,4}\s+(.+)$/);
+    if (hMatch) {
+      const idx = blocks.length;
+      blocks.push(`<div class="md-subheading">${renderInner(hMatch[1])}</div>`);
+      out.push(`\uE008BLK_${idx}\uE009`);
+      i++;
+      continue;
+    }
+
+    out.push(line);
+    i++;
+  }
+
+  return { text: out.join('\n'), blocks };
+}
+
 function renderInlineAndMath(segment) {
   const BOLD_OPEN = '\uE000BOLD_OPEN\uE001';
   const BOLD_CLOSE = '\uE000BOLD_CLOSE\uE001';
+  const BR_TOKEN = '\uE00ABREAK\uE00B';
 
   // Protect inline `code` spans before splitting $...$ math (important for R syntax like df$Mean)
   const inlineCodes = [];
@@ -96,6 +175,9 @@ function renderInlineAndMath(segment) {
     inlineCodes.push(`<code class="inline-code">${escapeHtml(code)}</code>`);
     return `\uE002ICODE_${idx}\uE003`;
   });
+
+  // Allow intentional <br> line breaks inside Markdown tables/notes safely
+  prepped = prepped.replace(/<br\s*\/?>/gi, BR_TOKEN);
 
   prepped = prepped.replace(/\*\*([^\n]+?)\*\*/g, `${BOLD_OPEN}$1${BOLD_CLOSE}`);
 
@@ -118,20 +200,12 @@ function renderInlineAndMath(segment) {
     } else {
       const lines = part.split('\n');
       const formattedLines = lines.map(line => {
-        // Leave already-rendered table HTML untouched
         if (line.startsWith('<div class="md-table-wrap">')) return line;
-        // Subheadings (### or ####)
-        const hMatch = line.match(/^#{3,4}\s+(.+)$/);
-        if (hMatch) {
-          let hEsc = escapeHtml(hMatch[1])
-            .replaceAll(BOLD_OPEN, '<strong>')
-            .replaceAll(BOLD_CLOSE, '</strong>');
-          return `<div class="md-subheading">${hEsc}</div>`;
-        }
         let escaped = escapeHtml(line);
         escaped = escaped
           .replaceAll(BOLD_OPEN, '<strong>')
-          .replaceAll(BOLD_CLOSE, '</strong>');
+          .replaceAll(BOLD_CLOSE, '</strong>')
+          .replaceAll(BR_TOKEN, '<br>');
         return escaped;
       });
       html += formattedLines.join('<br>');
@@ -147,6 +221,7 @@ function renderInlineAndMath(segment) {
     .replace(/<\/div>(\s*<br>)+/g, '</div>')
     .replace(/(<br>\s*)+<div class="md-table-wrap">/g, '<div class="md-table-wrap">')
     .replace(/(<br>\s*)+<div class="md-subheading">/g, '<div class="md-subheading">')
+    .replace(/(<br>\s*)+<div class="md-blockquote">/g, '<div class="md-blockquote">')
     .replace(/^(<br>\s*)+/, '')
     .replace(/(<br>\s*)+$/, '');
 
@@ -154,7 +229,7 @@ function renderInlineAndMath(segment) {
 }
 
 /**
- * Convert mixed text + fenced code + markdown tables + $...$ / $$...$$ into clean HTML string.
+ * Convert mixed text + fenced code + markdown tables + blockquotes + subheadings + $...$ / $$...$$ into clean HTML string.
  * @param {string} text
  * @returns {string} HTML
  */
@@ -174,7 +249,7 @@ export function renderMathHTML(text) {
     return `\n\uE004CBLOCK_${idx}\uE005\n`;
   });
 
-  // Step 2: Split around code-block placeholders so tables & math render cleanly in prose chunks
+  // Step 2: Split around code-block placeholders so tables, blockquotes, headings & math render cleanly
   const chunks = masked.split(/(\uE004CBLOCK_\d+\uE005)/g);
   let html = '';
   for (const chunk of chunks) {
@@ -185,21 +260,49 @@ export function renderMathHTML(text) {
     } else {
       const trimmed = chunk.trim();
       if (!trimmed) continue;
+
+      // Protect multiline $$...$$ display math blocks BEFORE markdown tables/blockquotes
+      // so LaTeX lines like `> 0, & y < 0 \\` inside \begin{cases} are NEVER parsed as blockquotes!
+      const displayMaths = [];
+      const mathSafe = trimmed.replace(/\$\$([\s\S]*?)\$\$/g, (_, expr) => {
+        const idx = displayMaths.length;
+        displayMaths.push(`<div class="math-display">${renderKatexExpr(expr, true)}</div>`);
+        return `\n\uE00CMATH_${idx}\uE00D\n`;
+      });
+
       // Extract markdown tables FIRST and protect rendered table HTML (including multiline KaTeX SVGs!) from <br> splitting
-      const { text: withoutTables, tables } = extractMarkdownTables(trimmed, cell => renderInlineAndMath(cell));
-      const subChunks = withoutTables.split(/(\uE006TBL_\d+\uE007)/g);
+      const { text: withoutTables, tables } = extractMarkdownTables(mathSafe, cell => renderInlineAndMath(cell));
+      // Extract blockquotes and subheadings (allowing inline math inside headings & quotes!)
+      const { text: withoutBlocks, blocks } = extractBlockStructures(withoutTables, inner => renderInlineAndMath(inner));
+
+      const subChunks = withoutBlocks.split(/(\uE006TBL_\d+\uE007|\uE008BLK_\d+\uE009|\uE00CMATH_\d+\uE00D)/g);
       for (const sc of subChunks) {
         if (!sc) continue;
         const tm = sc.match(/^\uE006TBL_(\d+)\uE007$/);
         if (tm) {
           html += tables[Number(tm[1])] || '';
-        } else {
-          const rendered = renderInlineAndMath(sc);
-          if (rendered) html += rendered;
+          continue;
         }
+        const bm = sc.match(/^\uE008BLK_(\d+)\uE009$/);
+        if (bm) {
+          html += blocks[Number(bm[1])] || '';
+          continue;
+        }
+        const mm = sc.match(/^\uE00CMATH_(\d+)\uE00D$/);
+        if (mm) {
+          html += displayMaths[Number(mm[1])] || '';
+          continue;
+        }
+        const rendered = renderInlineAndMath(sc);
+        if (rendered) html += rendered;
       }
     }
   }
+
+  // Final cleanup if display math placeholder left a leading/trailing <br>
+  html = html
+    .replace(/(<br>\s*)+<div class="math-display">/g, '<div class="math-display">')
+    .replace(/<\/div>(\s*<br>)+/g, '</div>');
 
   return html;
 }

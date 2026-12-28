@@ -11,10 +11,12 @@
  * - Dark Mode (preserving pure white A4 paper & blue answers), Cloud Sync, Campus Anonymous Top 20
  */
 
-import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261228a';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261228a';
-import { makeDefaultHeader, store } from './store.js?v=20261228a';
-import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261228a';
+import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229f';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229f';
+import { makeDefaultHeader, store } from './store.js?v=20261229f';
+import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229f';
+import { generateDirectExamPdfBlob } from './pdfExporter.js?v=20261229f';
+import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229f';
 import {
   clearUnlockedCourseMemory,
   fetchCourseCatalog,
@@ -24,14 +26,14 @@ import {
   getUnlockedCourseFromMemory,
   isValidOucEmail,
   unlockPasswordCourse
-} from './supabaseClient.js?v=20261228a';
+} from './supabaseClient.js?v=20261229f';
 import {
   initAuthUI,
   openPasswordResetModal,
   showAuthChecking,
   showAuthPortal,
   showMainAppShell
-} from './authUI.js?v=20261228a';
+} from './authUI.js?v=20261229f';
 
 const LOCAL_LATEX_URL = 'http://127.0.0.1:8765';
 const PAGE_SIZE = 15;
@@ -87,11 +89,17 @@ let smartSelectedKPs = new Set();
 let previewMode = 'blank'; // 'blank' | 'answer'
 let previewZoom = window.innerWidth <= 860 ? 'auto' : 0.85;
 let localLatexAvailable = false;
+let isExportingPdf = false;
 let eventsBound = false;
 let activeUserId = null;
 let bankLoaded = false;
 let floatingBasketOpen = false;
 let floatingBasketBottomPx = null;
+let summarySubTab = 'summary'; // 'summary' | 'notes'
+let activeNotesChapterId = 'ch1';
+let summaryFilterGroup = 'all'; // 'all' | 'compare' | 'chapter'
+let summarySearchQuery = '';
+let summaryAllCollapsed = false;
 
 function getEffectiveCourseTypeOrder() {
   return Array.isArray(ACTIVE_COURSE?.type_order) && ACTIVE_COURSE.type_order.length
@@ -154,9 +162,9 @@ function applyTheme(theme) {
 
   document.querySelectorAll('[data-toggle-theme]').forEach(btn => {
     if (btn.classList.contains('auth-theme-fab')) {
-      btn.textContent = isDark ? '☀️ 浅色模式' : '🌙 护眼模式';
+      btn.textContent = isDark ? '浅色模式' : '深色模式';
     } else {
-      btn.textContent = isDark ? '☀️' : '🌙';
+      btn.textContent = isDark ? '浅色' : '深色';
     }
     btn.title = isDark ? '切换为浅色纸张模式' : '切换为深色护眼模式（熬夜刷题推荐）';
   });
@@ -169,7 +177,7 @@ function initThemeToggle() {
     btn.addEventListener('click', () => {
       const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
       applyTheme(next);
-      showToast(next === 'dark' ? '🌙 已开启深色护眼模式（导出 PDF 仍保持白纸蓝字）' : '☀️ 已切换为浅色纸张模式');
+      showToast(next === 'dark' ? '已开启深色护眼模式（导出 PDF 仍保持白纸蓝字）' : '已切换为浅色纸张模式');
     });
   });
 }
@@ -295,8 +303,8 @@ function renderCourseSwitcher() {
   sel.innerHTML = COURSE_CATALOG.map(c => {
     const locked = c.requires_password && !getUnlockedCourseFromMemory(c.course_id);
     const unlocked = c.requires_password && Boolean(getUnlockedCourseFromMemory(c.course_id));
-    const prefix = locked ? '🔒 ' : (unlocked ? '🔓 ' : '');
-    return `<option value="${escapeHtml(c.course_id)}">${prefix}${escapeHtml(c.name)}</option>`;
+    const suffix = locked ? '（需密码）' : (unlocked ? '（已解锁）' : '');
+    return `<option value="${escapeHtml(c.course_id)}">${escapeHtml(c.name)}${suffix}</option>`;
   }).join('');
 
   sel.value = ACTIVE_COURSE.course_id;
@@ -562,7 +570,7 @@ function renderFloatingBasket() {
   const root = document.getElementById('floating-basket-root');
   if (!root) return;
 
-  const shouldShow = Boolean(activeUserId && bankLoaded && activeTab !== 'builder');
+  const shouldShow = Boolean(activeUserId && bankLoaded && activeTab !== 'builder' && activeTab !== 'summary');
   root.classList.toggle('hidden', !shouldShow);
   if (!shouldShow) return;
 
@@ -712,6 +720,368 @@ function initFloatingBasketEvents() {
   });
 }
 
+// ---- VIEW 2.5: PDE Lecture Notes & Knowledge Summary (笔记与总结) ----
+function renderNotesPdfView() {
+  const listEl = document.getElementById('notes-chapter-list');
+  const dropdownEl = document.getElementById('notes-chapter-dropdown');
+  const toggleLabelEl = document.getElementById('notes-chapter-toggle-label');
+  const badgeEl = document.getElementById('notes-active-badge');
+  const titleEl = document.getElementById('notes-active-title');
+  const subEl = document.getElementById('notes-active-sub');
+  const dlBtn = document.getElementById('btn-notes-download-chapter');
+  const openBtn = document.getElementById('btn-notes-open-tab');
+  const iframeEl = document.getElementById('notes-pdf-iframe');
+
+  const activeCh =
+    PDE_NOTES_PDF_CHAPTERS.find(c => c.id === activeNotesChapterId) || PDE_NOTES_PDF_CHAPTERS[0];
+  if (!activeCh) return;
+
+  if (toggleLabelEl) {
+    toggleLabelEl.textContent = `当前阅读：${activeCh.title} ▾`;
+  }
+  if (dropdownEl && window.innerWidth <= 960 && !dropdownEl.dataset.userToggled) {
+    dropdownEl.open = false;
+  }
+
+  if (listEl) {
+    listEl.innerHTML = PDE_NOTES_PDF_CHAPTERS.map(ch => {
+      const isAct = ch.id === activeCh.id;
+      return `
+        <div class="notes-chapter-row ${isAct ? 'active' : ''} ${ch.isFull ? 'is-full' : ''}">
+          <button type="button" class="notes-chapter-pick" data-notes-ch="${escapeHtml(ch.id)}">
+            <span class="notes-chapter-title">${escapeHtml(ch.title)}</span>
+            <span class="notes-chapter-sub">${escapeHtml(ch.subtitle)}</span>
+          </button>
+          <a class="notes-chapter-dl" href="${escapeHtml(ch.file)}" download="${escapeHtml(ch.downloadName)}" title="导出 ${escapeHtml(ch.title)} PDF">导出</a>
+        </div>
+      `;
+    }).join('');
+  }
+
+  if (badgeEl) badgeEl.textContent = activeCh.label;
+  if (titleEl) titleEl.textContent = activeCh.title;
+  if (subEl) subEl.textContent = activeCh.subtitle;
+  if (dlBtn) {
+    dlBtn.href = activeCh.file;
+    dlBtn.setAttribute('download', activeCh.downloadName);
+    dlBtn.textContent = activeCh.isFull ? '导出完整版 PDF' : '导出本章 PDF';
+  }
+  if (openBtn) {
+    openBtn.href = activeCh.file;
+  }
+  if (iframeEl) {
+    const desiredSrc = `${activeCh.file}#view=FitH`;
+    if (iframeEl.dataset.loadedSrc !== desiredSrc) {
+      iframeEl.dataset.loadedSrc = desiredSrc;
+      iframeEl.src = desiredSrc;
+    }
+    iframeEl.title = `${activeCh.title} 完整笔记 PDF`;
+  }
+}
+
+function renderSummaryView() {
+  const modeBarEl = document.getElementById('summary-mode-bar');
+  const emptyEl = document.getElementById('summary-course-empty');
+  const knowledgePaneEl = document.getElementById('summary-knowledge-pane');
+  const notesPaneEl = document.getElementById('summary-notes-pane');
+  const sidebarEl = document.getElementById('summary-sidebar');
+  const tocEl = document.getElementById('summary-toc');
+  const mainEl = document.getElementById('summary-main');
+  if (!tocEl || !mainEl) return;
+
+  if (ACTIVE_COURSE?.course_id !== PDE_NOTES_META.courseId) {
+    modeBarEl?.classList.add('hidden');
+    knowledgePaneEl?.classList.add('hidden');
+    notesPaneEl?.classList.add('hidden');
+    if (emptyEl) {
+      emptyEl.classList.remove('hidden');
+      emptyEl.innerHTML = `
+        <div class="empty-state" style="padding:48px 24px;">
+          <h3>当前课程「${escapeHtml(ACTIVE_COURSE?.name || '')}」暂未收录笔记与知识点总结</h3>
+          <p style="margin:8px 0 18px;color:var(--text-muted);">目前已完成《数学物理方程》完整笔记按章阅读导出与知识点总结，可点击下方按钮快速切换查看。</p>
+          <button type="button" class="btn btn-primary" id="btn-switch-to-pde-summary">切换至《数学物理方程》查看笔记与总结 →</button>
+        </div>
+      `;
+    }
+    return;
+  }
+
+  modeBarEl?.classList.remove('hidden');
+  emptyEl?.classList.add('hidden');
+
+  document.querySelectorAll('#summary-subtab-switch [data-summary-subtab]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.summarySubtab === summarySubTab);
+  });
+
+  if (summarySubTab === 'notes') {
+    knowledgePaneEl?.classList.add('hidden');
+    notesPaneEl?.classList.remove('hidden');
+    renderNotesPdfView();
+    return;
+  }
+
+  notesPaneEl?.classList.add('hidden');
+  knowledgePaneEl?.classList.remove('hidden');
+  if (sidebarEl) sidebarEl.classList.remove('hidden');
+
+  // Count live PDE questions per KP for clickable "刷对应历年真题" buttons
+  const kpCountMap = new Map();
+  ALL_QUESTIONS.forEach(q => {
+    (q.knowledge_points || []).forEach(kp => {
+      kpCountMap.set(kp, (kpCountMap.get(kp) || 0) + 1);
+    });
+  });
+
+  const kw = summarySearchQuery.trim().toLowerCase();
+  const filtered = PDE_NOTES_SECTIONS.filter(sec => {
+    if (summaryFilterGroup !== 'all' && sec.group !== summaryFilterGroup) return false;
+    if (!kw) return true;
+    const blob = [
+      sec.title,
+      sec.subtitle,
+      sec.badge,
+      ...(sec.relatedKPs || []),
+      ...sec.blocks.map(b => `${b.title || ''} ${b.summary || ''} ${b.body || ''} ${b.markdown || ''} ${(b.tags || []).join(' ')}`)
+    ]
+      .join(' ')
+      .toLowerCase();
+    return blob.includes(kw);
+  });
+
+  // Render TOC (collapsible dropdown — vertical list, never horizontal scroll)
+  const tocDropdown = document.getElementById('summary-toc-dropdown');
+  const tocToggleLabel = document.getElementById('summary-toc-toggle-label');
+  if (tocToggleLabel) {
+    const groupText =
+      summaryFilterGroup === 'compare'
+        ? '横向对比总表'
+        : summaryFilterGroup === 'chapter'
+          ? '分章知识点'
+          : '全部专题目录';
+    tocToggleLabel.textContent = `${groupText}（共 ${filtered.length} 项）▾`;
+  }
+  if (tocDropdown && window.innerWidth <= 960 && !tocDropdown.dataset.userToggled) {
+    tocDropdown.open = false;
+  }
+
+  if (!filtered.length) {
+    tocEl.innerHTML = `<div style="font-size:12px;color:var(--text-muted);padding:8px 4px;">无匹配章节</div>`;
+  } else {
+    let lastGroup = '';
+    tocEl.innerHTML = filtered
+      .map(sec => {
+        let groupHeader = '';
+        if (sec.groupLabel !== lastGroup) {
+          lastGroup = sec.groupLabel;
+          groupHeader = `<div class="summary-toc-group">${escapeHtml(sec.groupLabel)}</div>`;
+        }
+        return `${groupHeader}<a href="#sec-${escapeHtml(sec.id)}" class="summary-toc-link ${sec.group === 'compare' ? 'is-compare' : ''}" data-toc-target="sec-${escapeHtml(sec.id)}"><span class="summary-toc-text">${escapeHtml(sec.title)}</span></a>`;
+      })
+      .join('');
+  }
+
+  const toggleAllBtn = document.getElementById('btn-summary-toggle-all');
+  if (toggleAllBtn) {
+    toggleAllBtn.textContent = summaryAllCollapsed ? '展开全部' : '收起全部';
+  }
+
+  // Render Main Content
+  const heroHtml = `
+    <div class="summary-hero">
+      <span class="summary-hero-badge">${escapeHtml(PDE_NOTES_META.badge)}</span>
+      <h2>${escapeHtml(PDE_NOTES_META.title)}</h2>
+      <p>${escapeHtml(PDE_NOTES_META.subtitle)}</p>
+    </div>
+  `;
+
+  if (!filtered.length) {
+    mainEl.innerHTML =
+      heroHtml +
+      `<div class="empty-state"><h3>未找到包含「${escapeHtml(summarySearchQuery)}」的知识点</h3><p>试试搜索“特征方程”“达朗贝尔”“傅里叶”“格林”“极值原理”“Hopf”或清空关键词查看全部。</p></div>`;
+    return;
+  }
+
+  const sectionsHtml = filtered
+    .map(sec => {
+      const blocksHtml = sec.blocks
+        .map(blk => {
+          if (blk.type === 'callout') {
+            return `
+              <div class="summary-callout tone-${escapeHtml(blk.tone || 'exam')}">
+                <div class="summary-callout-title">${renderMathHTML(blk.title)}</div>
+                <div class="summary-card-body">${renderMathHTML(blk.body)}</div>
+              </div>
+            `;
+          }
+          if (blk.type === 'details') {
+            return `
+              <details class="summary-details">
+                <summary>${renderMathHTML(blk.summary)}</summary>
+                <div class="summary-details-body">${renderMathHTML(blk.markdown)}</div>
+              </details>
+            `;
+          }
+          const tagsHtml = (blk.tags || [])
+            .map(t => `<span class="summary-tag">${escapeHtml(t)}</span>`)
+            .join('');
+          return `
+            <div class="summary-card">
+              <div class="summary-card-head">
+                <div class="summary-card-title">${renderMathHTML(blk.title)}</div>
+                ${tagsHtml ? `<div class="summary-card-tags">${tagsHtml}</div>` : ''}
+              </div>
+              <div class="summary-card-body">${renderMathHTML(blk.markdown)}</div>
+            </div>
+          `;
+        })
+        .join('');
+
+      const kpButtons = (sec.relatedKPs || [])
+        .filter(kp => (kpCountMap.get(kp) || 0) > 0)
+        .map(
+          kp =>
+            `<button type="button" class="summary-kp-btn" data-summary-kp="${escapeHtml(kp)}">${escapeHtml(kp)} (${kpCountMap.get(kp)}题) →</button>`
+        )
+        .join('');
+
+      return `
+        <article class="summary-section ${sec.group === 'compare' ? 'is-compare' : ''}" id="sec-${escapeHtml(sec.id)}">
+          <details class="summary-sec-collapse" ${summaryAllCollapsed ? '' : 'open'}>
+            <summary class="summary-section-head">
+              <div class="summary-sec-head-main">
+                <span class="summary-sec-badge">${escapeHtml(sec.badge)}</span>
+                <h3 class="summary-sec-title">${escapeHtml(sec.title)}</h3>
+                <p class="summary-sec-sub">${escapeHtml(sec.subtitle)}</p>
+              </div>
+              <span class="summary-sec-chevron" aria-hidden="true">▾</span>
+            </summary>
+            <div class="summary-sec-body">
+              <div class="summary-blocks">${blocksHtml}</div>
+              ${
+                kpButtons
+                  ? `<div class="summary-practice-bar"><span class="summary-practice-label">刷对应历年真题：</span>${kpButtons}</div>`
+                  : ''
+              }
+            </div>
+          </details>
+        </article>
+      `;
+    })
+    .join('');
+
+  mainEl.innerHTML = heroHtml + sectionsHtml;
+}
+
+function initSummaryEvents() {
+  const subtabSwitch = document.getElementById('summary-subtab-switch');
+  const emptyEl = document.getElementById('summary-course-empty');
+  const searchInput = document.getElementById('summary-search-input');
+  const pillsWrap = document.getElementById('summary-filter-pills');
+  const tocEl = document.getElementById('summary-toc');
+  const tocDropdown = document.getElementById('summary-toc-dropdown');
+  const notesDropdown = document.getElementById('notes-chapter-dropdown');
+  const notesListEl = document.getElementById('notes-chapter-list');
+  const toggleAllBtn = document.getElementById('btn-summary-toggle-all');
+  const mainEl = document.getElementById('summary-main');
+
+  subtabSwitch?.addEventListener('click', e => {
+    const btn = e.target.closest('[data-summary-subtab]');
+    if (!btn) return;
+    summarySubTab = btn.dataset.summarySubtab || 'summary';
+    renderSummaryView();
+  });
+
+  tocDropdown?.addEventListener('toggle', () => {
+    tocDropdown.dataset.userToggled = '1';
+  });
+
+  notesDropdown?.addEventListener('toggle', () => {
+    notesDropdown.dataset.userToggled = '1';
+  });
+
+  notesListEl?.addEventListener('click', e => {
+    const pickBtn = e.target.closest('[data-notes-ch]');
+    if (!pickBtn) return;
+    activeNotesChapterId = pickBtn.dataset.notesCh || 'ch1';
+    if (notesDropdown && window.innerWidth <= 960) {
+      notesDropdown.open = false;
+    }
+    renderNotesPdfView();
+  });
+
+  toggleAllBtn?.addEventListener('click', () => {
+    summaryAllCollapsed = !summaryAllCollapsed;
+    document.querySelectorAll('#summary-main .summary-sec-collapse').forEach(d => {
+      d.open = !summaryAllCollapsed;
+    });
+    toggleAllBtn.textContent = summaryAllCollapsed ? '展开全部' : '收起全部';
+  });
+
+  searchInput?.addEventListener('input', e => {
+    summarySearchQuery = e.target.value || '';
+    renderSummaryView();
+  });
+
+  pillsWrap?.addEventListener('click', e => {
+    const btn = e.target.closest('[data-summary-group]');
+    if (!btn) return;
+    summaryFilterGroup = btn.dataset.summaryGroup || 'all';
+    pillsWrap.querySelectorAll('.summary-pill').forEach(p => {
+      p.classList.toggle('active', p === btn);
+    });
+    renderSummaryView();
+  });
+
+  tocEl?.addEventListener('click', e => {
+    const link = e.target.closest('[data-toc-target]');
+    if (!link) return;
+    e.preventDefault();
+    const target = document.getElementById(link.dataset.tocTarget);
+    if (target) {
+      const details = target.querySelector('.summary-sec-collapse');
+      if (details) details.open = true;
+      if (tocDropdown && window.innerWidth <= 960) {
+        tocDropdown.open = false;
+      }
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  });
+
+  const handleSwitchPde = async e => {
+    const switchPdeBtn = e.target.closest('#btn-switch-to-pde-summary');
+    if (switchPdeBtn) {
+      const pdeCourse = COURSE_CATALOG.find(c => c.course_id === PDE_NOTES_META.courseId);
+      if (pdeCourse) {
+        await activateCourse(pdeCourse);
+        showToast('已切换至《数学物理方程》笔记与知识点总结');
+      }
+    }
+  };
+  emptyEl?.addEventListener('click', handleSwitchPde);
+
+  mainEl?.addEventListener('click', async e => {
+    const kpBtn = e.target.closest('[data-summary-kp]');
+    if (kpBtn) {
+      const kp = kpBtn.dataset.summaryKp;
+      filterState.search = '';
+      filterState.type = 'ALL';
+      filterState.paper = 'ALL';
+      filterState.status = 'ALL';
+      filterState.chapter = 'ALL';
+      filterState.kp = kp;
+      currentPage = 1;
+      const sInp = document.getElementById('filter-search');
+      if (sInp) sInp.value = '';
+      renderFilterSidebar();
+      switchTab('practice');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      showToast(`已切换至「${kp}」历年真题专项练习`);
+      return;
+    }
+    await handleSwitchPde(e);
+  });
+}
+
 // ---- Sidebar Filters Rendering ----
 function formatPaperOptionLabel(p) {
   if (ACTIVE_COURSE.course_id === 'pde') {
@@ -739,9 +1109,9 @@ function renderFilterSidebar() {
   const paperSel = document.getElementById('filter-paper-select');
   const prevVal = filterState.paper;
   const quickOpts = ACTIVE_COURSE.course_id === 'pde'
-    ? `<option value="RECENT_5">🔥 近 5 年真题（2020–2024）</option>`
-    : `<option value="ONLY_EXAMS">🔥 仅看历年期末 / 模拟真题</option>
-       <option value="ONLY_TUTORIALS">📝 仅看 Tutorial 习题课</option>`;
+    ? `<option value="RECENT_5">近 5 年真题（2020–2024）</option>`
+    : `<option value="ONLY_EXAMS">仅看历年期末 / 模拟真题</option>
+       <option value="ONLY_TUTORIALS">仅看 Tutorial 习题课</option>`;
 
   paperSel.innerHTML = `
     <option value="ALL">全部试卷 / 习题课（共 ${ALL_PAPERS.length} 套）</option>
@@ -1170,8 +1540,8 @@ function renderKnowledgeSection() {
     const maxCnt = Math.max(1, validRows[0].wrong_count);
     lbPanel.innerHTML = `
       <div class="leaderboard-intro">
-        <span>🔥 <strong>${escapeHtml(ACTIVE_COURSE.name)} · 匿名高频错题榜 Top ${validRows.length}</strong> · 实时汇总同学们最常加入错题库的难题，考前冲刺优先攻克！</span>
-        <span style="font-size:12px;color:var(--text-muted);">🔒 仅聚合匿名人数，严格保护个人隐私</span>
+        <span><strong>${escapeHtml(ACTIVE_COURSE.name)} · 匿名高频错题榜 Top ${validRows.length}</strong> · 实时汇总同学们最常加入错题库的难题，考前冲刺优先攻克</span>
+        <span style="font-size:12px;color:var(--text-muted);">仅聚合匿名人数，严格保护个人隐私</span>
       </div>
       <div class="leaderboard-list">
         ${validRows.map((row, idx) => {
@@ -1207,7 +1577,7 @@ function renderKnowledgeSection() {
     const maxFreq = Math.max(1, topFreq[0]?._freq || 1);
     lbPanel.innerHTML = `
       <div class="leaderboard-intro">
-        <span>📈 <strong>历年真题重复考频 Top ${topFreq.length}</strong> · 统计共 ${ALL_PAPERS.length} 套试卷中反复出现的原题，必背必拿分！</span>
+        <span><strong>历年真题重复考频 Top ${topFreq.length}</strong> · 统计共 ${ALL_PAPERS.length} 套试卷中反复出现的原题，必背必拿分</span>
       </div>
       <div class="leaderboard-list">
         ${topFreq.map((q, idx) => {
@@ -1540,6 +1910,11 @@ function runSmartGenerate({ preferWrong = false, preferRecent = true, onlyExams 
 
 // ---- PDF & XeLaTeX Export Engine ----
 async function exportExamPDF(showAnswers) {
+  if (isExportingPdf) {
+    showToast('正在生成上一份 PDF，请稍候...');
+    return;
+  }
+
   const basketItems = store.getPaperItems().filter(it => QUESTION_BY_ID.has(it.id));
   const sections = groupPaperSections(basketItems, QUESTION_BY_ID, getEffectiveCourseTypeOrder());
   if (!sections.length) {
@@ -1550,42 +1925,69 @@ async function exportExamPDF(showAnswers) {
   const effConfig = getEffectiveExamConfig();
   const baseName = (effConfig.title || `${ACTIVE_COURSE.name}模拟试卷`).replace(/[\\/:*?"<>|]/g, '_');
   const fileSuffix = showAnswers ? '_蓝字参考答案' : '_空白试卷';
+  const targetFilename = `${baseName}${fileSuffix}.pdf`;
 
-  if (localLatexAvailable) {
-    showToast(`正在调用本地 XeLaTeX 后台编译${showAnswers ? '蓝字答案' : '空白试卷'} PDF...`, 4000);
-    try {
-      const tex = generateXeLaTeX(effConfig, sections, showAnswers);
-      const res = await fetch(`${LOCAL_LATEX_URL}/compile`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tex, filename: `${baseName}${fileSuffix}.pdf` })
-      });
-      if (!res.ok) {
-        showToast('XeLaTeX 编译出错，自动切换为浏览器矢量 PDF 导出。');
-      } else {
-        const blob = await res.blob();
-        downloadBlob(blob, `${baseName}${fileSuffix}.pdf`);
-        showToast(`✅ XeLaTeX 编译成功！已下载 ${baseName}${fileSuffix}.pdf`);
-        return;
+  const btnBlank = document.getElementById('btn-export-exam-pdf');
+  const btnAnswer = document.getElementById('btn-export-answer-pdf');
+  const activeBtn = showAnswers ? btnAnswer : btnBlank;
+  const origBlankText = btnBlank?.textContent || '导出空白试卷 PDF';
+  const origAnswerText = btnAnswer?.textContent || '导出带答案 PDF（蓝字）';
+
+  isExportingPdf = true;
+  if (btnBlank) btnBlank.disabled = true;
+  if (btnAnswer) btnAnswer.disabled = true;
+
+  try {
+    if (localLatexAvailable) {
+      if (activeBtn) activeBtn.textContent = '正在 XeLaTeX 编译 PDF...';
+      showToast(`正在调用本地 XeLaTeX 后台编译${showAnswers ? '蓝字答案' : '空白试卷'} PDF...`, 3500);
+      try {
+        const tex = generateXeLaTeX(effConfig, sections, showAnswers);
+        const res = await fetch(`${LOCAL_LATEX_URL}/compile`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tex, filename: targetFilename })
+        });
+        if (!res.ok) {
+          showToast('XeLaTeX 编译出错，自动切换为浏览器直接生成 PDF。');
+        } else {
+          const blob = await res.blob();
+          downloadBlob(blob, targetFilename);
+          showToast(`XeLaTeX 编译成功，已直接下载：${targetFilename}`);
+          return;
+        }
+      } catch (e) {
+        console.warn('Local XeLaTeX request failed, falling back to direct browser PDF:', e);
       }
-    } catch (e) {
-      console.warn('Local XeLaTeX request failed, falling back to browser vector PDF:', e);
+    }
+
+    if (activeBtn) activeBtn.textContent = '正在生成 PDF...';
+    showToast(`正在生成高清 A4 ${showAnswers ? '蓝字答案' : '空白试卷'} PDF，即将自动下载...`, 2600);
+
+    const { blob, pageCount } = await generateDirectExamPdfBlob(effConfig, sections, showAnswers, {
+      onProgress(curr, total) {
+        if (activeBtn) {
+          activeBtn.textContent = `正在生成 PDF (${curr}/${total} 页)...`;
+        }
+      }
+    });
+
+    downloadBlob(blob, targetFilename);
+    showToast(`已直接下载（共 ${pageCount} 页）：${targetFilename}`, 3800);
+  } catch (err) {
+    console.error('Direct PDF generation failed:', err);
+    showToast(`PDF 生成失败：${err?.message || '请稍后重试或使用 XeLaTeX 源码导出'}`, 4500);
+  } finally {
+    isExportingPdf = false;
+    if (btnBlank) {
+      btnBlank.disabled = false;
+      btnBlank.textContent = origBlankText;
+    }
+    if (btnAnswer) {
+      btnAnswer.disabled = false;
+      btnAnswer.textContent = origAnswerText;
     }
   }
-
-  const printMount = document.getElementById('print-mount');
-  renderPaginatedExam(printMount, effConfig, sections, showAnswers);
-
-  const prevTitle = document.title;
-  document.title = `${baseName}${fileSuffix}`;
-  showToast('正在打开高清 A4 矢量 PDF 导出窗口，请选择「另存为 PDF」（保持默认边距与背景图形）', 4000);
-
-  setTimeout(() => {
-    window.print();
-    setTimeout(() => {
-      document.title = prevTitle;
-    }, 800);
-  }, 150);
 }
 
 function downloadTexSource(showAnswers) {
@@ -1635,6 +2037,9 @@ function switchTab(tab) {
     renderPracticeView();
   } else if (tab === 'knowledge') {
     renderKnowledgeSection();
+  } else if (tab === 'summary') {
+    floatingBasketOpen = false;
+    renderSummaryView();
   } else if (tab === 'wrong') {
     renderWrongView();
   } else if (tab === 'builder') {
@@ -2277,6 +2682,7 @@ function bindEvents() {
   });
 
   initFloatingBasketEvents();
+  initSummaryEvents();
 
   // Mobile Filter Drawer Controls
   const openMobileFilter = () => {
@@ -2383,14 +2789,14 @@ function bindEvents() {
     pill.classList.remove('syncing', 'error');
     if (status === 'syncing') {
       pill.classList.add('syncing');
-      pill.textContent = '☁️ 同步中...';
+      pill.textContent = '同步中...';
       pill.title = '正在将学习进度保存至云端...';
     } else if (status === 'error') {
       pill.classList.add('error');
-      pill.textContent = '⚠️ 本地暂存';
+      pill.textContent = '本地暂存';
       pill.title = `云端同步暂时异常（${detail}），数据已保留在本地，稍后将自动重试`;
     } else {
-      pill.textContent = '☁️ 云端已同步';
+      pill.textContent = '云端已同步';
       pill.title = ACTIVE_COURSE.requires_password
         ? '个人进度已云端同步 · 受保护内测课程仅内存加载（刷新需重输密码）'
         : (bankFromCache

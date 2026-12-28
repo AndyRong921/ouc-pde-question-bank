@@ -12,8 +12,8 @@
  *   as Appendix A, B, C... at the VERY END of the generated exam paper!
  */
 
-import { collectExamAppendices, formatSectionHeading } from './latexGenerator.js?v=20261228a';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261228a';
+import { collectExamAppendices, formatSectionHeading } from './latexGenerator.js?v=20261229f';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229f';
 
 export const TYPE_ORDER = ['简答题', '填空题', '选择题', '解答题', '计算题', '证明题', '综合题'];
 
@@ -368,55 +368,76 @@ export function renderPaginatedExam(container, config, sections, showAnswers = f
 
   const measureArea = stage.querySelector('.exam-content-area');
   const usableHeightPx = measureArea.clientHeight || 930;
+  // Safe bottom buffer so tall equations / descenders NEVER clip at the bottom of .exam-content-area
+  const maxPageH = usableHeightPx - 14;
 
-  // Measure each block's height + vertical margins
-  const measured = blocks.map(blk => {
-    const wrap = document.createElement('div');
-    wrap.className = 'exam-block-wrap';
-    wrap.innerHTML = blk.html;
-    measureArea.appendChild(wrap);
-    let h = wrap.getBoundingClientRect().height;
-    // Safeguard if an inline base64 image hasn't decoded dimensions synchronously yet
+  const makeBlockEl = blk => {
+    const tmp = document.createElement('div');
+    tmp.className = 'exam-block-flow';
+    tmp.style.display = 'flow-root';
+    tmp.innerHTML = blk.html;
     if (blk.kind === 'figure' || blk.kind === 'appendix-fig') {
-      h = Math.max(h, 210);
+      tmp.style.minHeight = '210px';
     }
-    return { ...blk, height: h };
-  });
+    return tmp;
+  };
 
-  document.body.removeChild(stage);
+  const getUsedHeight = () => {
+    const last = measureArea.lastElementChild;
+    if (!last) return 0;
+    const areaTop = measureArea.getBoundingClientRect().top;
+    const lastBottom = last.getBoundingClientRect().bottom;
+    return Math.max(0, lastBottom - areaTop);
+  };
 
-  // Pack blocks into pages respecting forcePageBreak & keepWithNext
+  // Pack blocks into real pages by measuring LIVE cumulative bottom offset inside measureArea
+  // (accounts accurately for margins, KaTeX display math heights, and Chinese font metrics!)
   const pages = [];
   let currentPage = [];
-  let currentHeight = 0;
-  const maxPageH = usableHeightPx - 6;
 
-  for (let i = 0; i < measured.length; i++) {
-    const blk = measured[i];
-    const nextBlk = measured[i + 1];
+  for (let i = 0; i < blocks.length; i++) {
+    const blk = blocks[i];
+    const nextBlk = blocks[i + 1];
 
     if (blk.forcePageBreak && currentPage.length > 0) {
       pages.push(currentPage);
       currentPage = [];
-      currentHeight = 0;
+      measureArea.innerHTML = '';
     }
 
-    const needed = blk.keepWithNext && nextBlk
-      ? blk.height + Math.min(nextBlk.height, 140)
-      : blk.height;
+    const el = makeBlockEl(blk);
+    measureArea.appendChild(el);
 
-    if (currentPage.length > 0 && currentHeight + needed > maxPageH) {
+    // If this block must stay with the following block (e.g. section heading), also test next block height
+    let probeNextEl = null;
+    if (blk.keepWithNext && nextBlk && currentPage.length > 0) {
+      probeNextEl = makeBlockEl(nextBlk);
+      measureArea.appendChild(probeNextEl);
+    }
+
+    const usedH = getUsedHeight();
+    const overflows = usedH > maxPageH || measureArea.scrollHeight > usableHeightPx;
+
+    if (probeNextEl) {
+      probeNextEl.remove();
+    }
+
+    if (overflows && currentPage.length > 0) {
+      // Push current block to a fresh page
+      el.remove();
       pages.push(currentPage);
-      currentPage = [];
-      currentHeight = 0;
+      currentPage = [blk];
+      measureArea.innerHTML = '';
+      measureArea.appendChild(makeBlockEl(blk));
+    } else {
+      currentPage.push(blk);
     }
-
-    currentPage.push(blk);
-    currentHeight += blk.height;
   }
   if (currentPage.length > 0) {
     pages.push(currentPage);
   }
+
+  document.body.removeChild(stage);
 
   const totalPages = pages.length;
 
@@ -425,7 +446,9 @@ export function renderPaginatedExam(container, config, sections, showAnswers = f
     const sheet = document.createElement('div');
     sheet.className = `a4-sheet ${pageNum === 1 ? 'a4-page-first' : 'a4-page-next'}`;
 
-    const contentHTML = pageBlocks.map(b => b.html).join('');
+    const contentHTML = pageBlocks
+      .map(b => `<div class="exam-block-flow" style="display:flow-root;">${b.html}</div>`)
+      .join('');
     sheet.innerHTML = `
       ${pageNum === 1 ? buildBindingStripHTML() : ''}
       <div class="exam-content-area">${contentHTML}</div>
