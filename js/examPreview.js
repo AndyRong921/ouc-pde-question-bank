@@ -12,8 +12,8 @@
  *   as Appendix A, B, C... at the VERY END of the generated exam paper!
  */
 
-import { collectExamAppendices, formatSectionHeading } from './latexGenerator.js?v=20261229j';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229j';
+import { collectExamAppendices, formatSectionHeading } from './latexGenerator.js?v=20261229k';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229k';
 
 export const TYPE_ORDER = ['简答题', '填空题', '选择题', '解答题', '计算题', '证明题', '综合题'];
 

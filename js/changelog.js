@@ -7,9 +7,7 @@
  * 所有同学下次打开页面时会自动弹出新版公告，需手动点击关闭按钮后才会记录已读。
  */
 
-import { escapeHtml } from './mathRenderer.js?v=20261229j';
-
-export const CHANGELOG_STORAGE_KEY = 'ouc_pde_seen_release_version';
+import { escapeHtml } from './mathRenderer.js?v=20261229k';
 
 export const LATEST_RELEASE = {
   version: '2026.12.29-r3',
@@ -70,20 +68,12 @@ export const CHANGELOG_HISTORY = [
   }
 ];
 
-export function hasUnreadRelease() {
-  try {
-    return localStorage.getItem(CHANGELOG_STORAGE_KEY) !== LATEST_RELEASE.version;
-  } catch {
-    return true;
-  }
+export function hasUnreadReleaseForAccount(store) {
+  return store.getSeenReleaseVersion() !== LATEST_RELEASE.version;
 }
 
-export function markLatestReleaseSeen() {
-  try {
-    localStorage.setItem(CHANGELOG_STORAGE_KEY, LATEST_RELEASE.version);
-  } catch {
-    // ignore private browsing storage errors
-  }
+export function markLatestReleaseSeenForAccount(store) {
+  store.setSeenReleaseVersion(LATEST_RELEASE.version);
 }
 
 export function renderChangelogModalHTML() {

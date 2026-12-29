@@ -8,8 +8,8 @@
  *   - Additional courses (e.g. 'bayes_test') store their builder state inside `courseStates[courseId]`
  */
 
-import { toChineseNumber } from './latexGenerator.js?v=20261229j';
-import { fetchCloudStudyState, saveCloudStudyState } from './supabaseClient.js?v=20261229j';
+import { toChineseNumber } from './latexGenerator.js?v=20261229k';
+import { fetchCloudStudyState, saveCloudStudyState } from './supabaseClient.js?v=20261229k';
 
 const STORAGE_PREFIX = 'ouc_pde_qbank_state_v2_';
 const LEGACY_STORAGE_KEY = 'ouc_pde_qbank_state_v1';
@@ -430,6 +430,38 @@ class StudyStore {
   deleteSavedPaper(uid) {
     const cs = this.getCourseBuilderState();
     cs.savedPapers = cs.savedPapers.filter(p => p.uid !== uid);
+    this._save();
+  }
+
+  // --- Per-Account Seen Release Version (Cloud + Per-User Local Sync) ---
+  getSeenReleaseVersion() {
+    const cloudVer = this.state?.courseStates?.__meta?.seenReleaseVersion || '';
+    if (cloudVer) return String(cloudVer);
+    if (!this.userId) return '';
+    try {
+      return localStorage.getItem(`ouc_pde_seen_release_${this.userId}`) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  setSeenReleaseVersion(version) {
+    const ver = String(version || '').trim();
+    if (!ver) return;
+    if (!this.state.courseStates || typeof this.state.courseStates !== 'object') {
+      this.state.courseStates = {};
+    }
+    if (!this.state.courseStates.__meta || typeof this.state.courseStates.__meta !== 'object') {
+      this.state.courseStates.__meta = {};
+    }
+    this.state.courseStates.__meta.seenReleaseVersion = ver;
+    if (this.userId) {
+      try {
+        localStorage.setItem(`ouc_pde_seen_release_${this.userId}`, ver);
+      } catch {
+        // ignore storage errors
+      }
+    }
     this._save();
   }
 

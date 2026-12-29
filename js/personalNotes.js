@@ -8,7 +8,7 @@
  *     2. `notes_only`: 仅导出笔记（省略题干，仅保留紧凑题号与出处索引，一道题一道题输出）
  */
 
-import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229j';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229k';
 
 export function getCourseNotedQuestions(allQuestions, store) {
   return allQuestions.filter(q => Boolean(store.getNote(q.id).trim()));

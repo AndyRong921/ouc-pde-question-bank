@@ -11,15 +11,20 @@
  * - Dark Mode (preserving pure white A4 paper & blue answers), Cloud Sync, Campus Anonymous Top 20
  */
 
-import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229j';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229j';
-import { makeDefaultHeader, store } from './store.js?v=20261229j';
-import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229j';
-import { generateDirectExamPdfBlob, generatePersonalNotesPdfBlob } from './pdfExporter.js?v=20261229j';
-import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229j';
-import { getCourseNotedQuestions, renderPersonalNotesView } from './personalNotes.js?v=20261229j';
-import { hasUnreadRelease, LATEST_RELEASE, markLatestReleaseSeen, renderChangelogModalHTML } from './changelog.js?v=20261229j';
-import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229j';
+import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229k';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229k';
+import { makeDefaultHeader, store } from './store.js?v=20261229k';
+import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229k';
+import { generateDirectExamPdfBlob, generatePersonalNotesPdfBlob } from './pdfExporter.js?v=20261229k';
+import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229k';
+import { getCourseNotedQuestions, renderPersonalNotesView } from './personalNotes.js?v=20261229k';
+import {
+  hasUnreadReleaseForAccount,
+  LATEST_RELEASE,
+  markLatestReleaseSeenForAccount,
+  renderChangelogModalHTML
+} from './changelog.js?v=20261229k';
+import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229k';
 import {
   clearUnlockedCourseMemory,
   fetchCourseCatalog,
@@ -29,14 +34,14 @@ import {
   getUnlockedCourseFromMemory,
   isValidOucEmail,
   unlockPasswordCourse
-} from './supabaseClient.js?v=20261229j';
+} from './supabaseClient.js?v=20261229k';
 import {
   initAuthUI,
   openPasswordResetModal,
   showAuthChecking,
   showAuthPortal,
   showMainAppShell
-} from './authUI.js?v=20261229j';
+} from './authUI.js?v=20261229k';
 
 const LOCAL_LATEX_URL = 'http://127.0.0.1:8765';
 const PAGE_SIZE = 15;
@@ -3279,9 +3284,9 @@ function bindEvents() {
     }
   });
 
-  // Version Update Announcement Modal (manual close ONLY — backdrop clicks do NOT dismiss!)
+  // Version Update Announcement Modal (manual close ONLY, persisted per account in cloud!)
   const openChangelogModal = ({ force = false } = {}) => {
-    if (!force && !hasUnreadRelease()) return;
+    if (!force && !hasUnreadReleaseForAccount(store)) return;
     const modal = document.getElementById('modal-changelog');
     const titleEl = document.getElementById('changelog-modal-title');
     const bodyEl = document.getElementById('changelog-modal-body');
@@ -3292,7 +3297,7 @@ function bindEvents() {
   };
 
   const closeChangelogModal = () => {
-    markLatestReleaseSeen();
+    markLatestReleaseSeenForAccount(store);
     document.getElementById('modal-changelog')?.classList.remove('open');
   };
 
@@ -3415,8 +3420,8 @@ async function handleSignedIn(session) {
     renderFloatingBasket();
     checkLocalLatexServer();
 
-    // Show mandatory-close update announcement once per new release version
-    if (hasUnreadRelease()) {
+    // Show mandatory-close update announcement ONCE per account per release version (cloud-synced)
+    if (hasUnreadReleaseForAccount(store)) {
       const modal = document.getElementById('modal-changelog');
       const titleEl = document.getElementById('changelog-modal-title');
       const bodyEl = document.getElementById('changelog-modal-body');
