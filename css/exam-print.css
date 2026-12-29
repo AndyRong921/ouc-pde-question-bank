@@ -553,3 +553,150 @@
     print-color-adjust: exact !important;
   }
 }
+
+
+/* ==========================================================================
+   Personal Study Notebook A4 PDF Layout (Pure White Ink-on-Paper)
+   ========================================================================== */
+
+.pn-pdf-sheet {
+  background: #ffffff !important;
+  color: #111111 !important;
+  color-scheme: light;
+}
+
+.pn-pdf-content-area {
+  position: absolute;
+  top: 17mm;
+  bottom: 20mm;
+  left: 20mm;
+  right: 20mm;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.pn-pdf-header {
+  text-align: center;
+  padding-bottom: 10pt;
+  margin-bottom: 14pt;
+  border-bottom: 1.5pt solid #0c2340;
+}
+
+.pn-pdf-title {
+  font-family: var(--exam-hei);
+  font-size: 16.5pt;
+  font-weight: 700;
+  color: #0c2340 !important;
+  letter-spacing: 0.8px;
+  margin-bottom: 5pt;
+}
+
+.pn-pdf-meta {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6pt;
+  font-family: var(--exam-serif);
+  font-size: 9.2pt;
+  color: #475569 !important;
+}
+
+.pn-pdf-entry-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10pt;
+  padding: 4pt 0 3pt;
+  margin-top: 2pt;
+  margin-bottom: 5pt;
+  border-bottom: 0.75pt solid #cbd5e1;
+}
+
+.pn-pdf-num {
+  font-family: var(--exam-hei);
+  font-size: 10.8pt;
+  font-weight: 700;
+  color: #0c2340 !important;
+  white-space: nowrap;
+}
+
+.pn-pdf-src {
+  font-family: var(--exam-serif);
+  font-size: 8.8pt;
+  color: #475569 !important;
+  text-align: right;
+}
+
+.pn-pdf-stem {
+  margin-bottom: 6pt;
+  font-family: var(--exam-serif);
+  font-size: 10.2pt;
+  line-height: 1.65;
+  color: #111111 !important;
+}
+
+.pn-pdf-stem.is-cont {
+  margin-top: -2pt;
+}
+
+.pn-pdf-stem-label {
+  font-family: var(--exam-hei);
+  font-size: 8.8pt;
+  font-weight: 700;
+  color: #334155 !important;
+  margin-bottom: 2pt;
+  white-space: nowrap;
+}
+
+.pn-pdf-note {
+  background: #f8fafc !important;
+  border-left: 2.5pt solid #155e42 !important;
+  padding: 6pt 10pt;
+  margin-bottom: 5pt;
+  font-family: var(--exam-serif);
+  font-size: 10.1pt;
+  line-height: 1.68;
+  color: #111827 !important;
+}
+
+.pn-pdf-note.is-cont {
+  margin-top: -5pt;
+  padding-top: 2pt;
+}
+
+.pn-pdf-note-label {
+  font-family: var(--exam-hei);
+  font-size: 8.8pt;
+  font-weight: 700;
+  color: #155e42 !important;
+  margin-bottom: 3pt;
+}
+
+.pn-pdf-rich {
+  word-break: break-word;
+}
+
+.pn-pdf-ans {
+  padding-left: 8pt;
+  margin-top: 4pt;
+  margin-bottom: 5pt;
+}
+
+.pn-pdf-divider {
+  height: 10pt;
+}
+
+.pn-pdf-footer {
+  position: absolute;
+  left: 20mm;
+  right: 20mm;
+  bottom: 9mm;
+  padding-top: 4pt;
+  border-top: 0.5pt solid #cbd5e1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--exam-serif);
+  font-size: 8.8pt;
+  color: #475569 !important;
+}

@@ -11,13 +11,14 @@
  * - Dark Mode (preserving pure white A4 paper & blue answers), Cloud Sync, Campus Anonymous Top 20
  */
 
-import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229g';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229g';
-import { makeDefaultHeader, store } from './store.js?v=20261229g';
-import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229g';
-import { generateDirectExamPdfBlob } from './pdfExporter.js?v=20261229g';
-import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229g';
-import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229g';
+import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229h';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229h';
+import { makeDefaultHeader, store } from './store.js?v=20261229h';
+import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229h';
+import { generateDirectExamPdfBlob, generatePersonalNotesPdfBlob } from './pdfExporter.js?v=20261229h';
+import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229h';
+import { getCourseNotedQuestions, renderPersonalNotesView } from './personalNotes.js?v=20261229h';
+import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229h';
 import {
   clearUnlockedCourseMemory,
   fetchCourseCatalog,
@@ -27,14 +28,14 @@ import {
   getUnlockedCourseFromMemory,
   isValidOucEmail,
   unlockPasswordCourse
-} from './supabaseClient.js?v=20261229g';
+} from './supabaseClient.js?v=20261229h';
 import {
   initAuthUI,
   openPasswordResetModal,
   showAuthChecking,
   showAuthPortal,
   showMainAppShell
-} from './authUI.js?v=20261229g';
+} from './authUI.js?v=20261229h';
 
 const LOCAL_LATEX_URL = 'http://127.0.0.1:8765';
 const PAGE_SIZE = 15;
@@ -73,6 +74,7 @@ let cardLangOverrides = new Map(); // qid -> 'both' | 'en' | 'zh'
 let focusIndex = 0;
 let currentPage = 1;
 let revealedIds = new Set();
+let openNoteIds = new Set();
 let allExpandedOnPage = false;
 
 let filterState = {
@@ -93,16 +95,25 @@ let previewMode = 'blank'; // 'blank' | 'answer'
 let previewZoom = window.innerWidth <= 860 ? 'auto' : 0.85;
 let localLatexAvailable = false;
 let isExportingPdf = false;
+let isExportingPersonalPdf = false;
 let eventsBound = false;
 let activeUserId = null;
 let bankLoaded = false;
 let floatingBasketOpen = false;
 let floatingBasketBottomPx = null;
-let summarySubTab = 'summary'; // 'summary' | 'notes'
+let summarySubTab = 'summary'; // 'summary' | 'notes' | 'personal'
 let activeNotesChapterId = 'ch1';
 let summaryFilterGroup = 'all'; // 'all' | 'compare' | 'chapter'
 let summarySearchQuery = '';
 let summaryAllCollapsed = false;
+let personalNotesState = {
+  layout: 'question_then_note', // 'question_then_note' | 'notes_only'
+  includeAnswer: false,
+  search: '',
+  chapter: 'ALL',
+  deselectedIds: new Set(),
+  customTitleByCourse: {}
+};
 
 function getEffectiveCourseTypeOrder() {
   return Array.isArray(ACTIVE_COURSE?.type_order) && ACTIVE_COURSE.type_order.length
@@ -145,34 +156,57 @@ function applyPreviewScale() {
   }
 }
 
-// ---- Dark Mode Theme Manager ----
+// ---- Multi-Theme Manager (浅色 / 浅绿护眼 / 深色) ----
 const THEME_STORAGE_KEY = 'ouc_pde_theme';
+const THEME_ORDER = ['light', 'green', 'dark'];
+const THEME_META = {
+  light: {
+    shortLabel: '浅色',
+    fabLabel: '配色：浅色',
+    metaColor: '#0c2340',
+    toast: '已切换为浅色纸张模式'
+  },
+  green: {
+    shortLabel: '护眼绿',
+    fabLabel: '配色：护眼绿',
+    metaColor: '#133a2c',
+    toast: '已开启浅绿护眼模式（导出 PDF 仍保持白纸黑字）'
+  },
+  dark: {
+    shortLabel: '深色',
+    fabLabel: '配色：深色',
+    metaColor: '#0b1120',
+    toast: '已开启深色护眼模式（导出 PDF 仍保持白纸黑字）'
+  }
+};
+
+function getCurrentTheme() {
+  const t = document.documentElement.dataset.theme;
+  return t === 'dark' || t === 'green' ? t : 'light';
+}
 
 function applyTheme(theme) {
-  const isDark = theme === 'dark';
-  if (isDark) {
-    document.documentElement.dataset.theme = 'dark';
-  } else {
+  const normalized = THEME_ORDER.includes(theme) ? theme : 'light';
+  if (normalized === 'light') {
     delete document.documentElement.dataset.theme;
+  } else {
+    document.documentElement.dataset.theme = normalized;
   }
   try {
-    localStorage.setItem(THEME_STORAGE_KEY, isDark ? 'dark' : 'light');
+    localStorage.setItem(THEME_STORAGE_KEY, normalized);
   } catch {
     // ignore
   }
+  const meta = THEME_META[normalized];
   const metaColor = document.getElementById('meta-theme-color');
-  if (metaColor) metaColor.setAttribute('content', isDark ? '#0b1120' : '#0c2340');
+  if (metaColor) metaColor.setAttribute('content', meta.metaColor);
 
   document.querySelectorAll('[data-toggle-theme]').forEach(btn => {
-    if (btn.classList.contains('auth-theme-fab')) {
-      btn.textContent = isDark ? '浅色模式' : '深色模式';
-    } else {
-      btn.textContent = isDark ? '浅色' : '深色';
-    }
-    btn.title = isDark ? '切换为浅色纸张模式' : '切换为深色护眼模式（熬夜刷题推荐）';
+    btn.textContent = btn.classList.contains('auth-theme-fab') ? meta.fabLabel : meta.shortLabel;
+    btn.title = `当前：${meta.shortLabel}（点击切换 浅色 / 护眼绿 / 深色）`;
   });
 
-  // Redraw SVG mind-map connectors immediately with matching light/dark palette
+  // Redraw SVG mind-map connectors immediately with matching theme palette
   const mmStage = document.getElementById('mm-stage');
   if (mmStage) {
     requestAnimationFrame(() => drawMindMapConnectors(mmStage));
@@ -180,13 +214,13 @@ function applyTheme(theme) {
 }
 
 function initThemeToggle() {
-  const current = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
-  applyTheme(current);
+  applyTheme(getCurrentTheme());
   document.querySelectorAll('[data-toggle-theme]').forEach(btn => {
     btn.addEventListener('click', () => {
-      const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      const curr = getCurrentTheme();
+      const next = THEME_ORDER[(THEME_ORDER.indexOf(curr) + 1) % THEME_ORDER.length];
       applyTheme(next);
-      showToast(next === 'dark' ? '已开启深色护眼模式（导出 PDF 仍保持白纸蓝字）' : '已切换为浅色纸张模式');
+      showToast(THEME_META[next].toast);
     });
   });
 }
@@ -430,7 +464,14 @@ async function activateCourse(courseMeta, { preloadedRecord = null, forceRefresh
   wrongFilter = { chapter: 'ALL', type: 'ALL' };
   smartSelectedKPs.clear();
   mindMapState = { mode: 'overview', chapter: null, kp: null, showAllQuestions: false };
+  personalNotesState.search = '';
+  personalNotesState.chapter = 'ALL';
+  personalNotesState.deselectedIds.clear();
   revealedIds.clear();
+  openNoteIds.clear();
+  if (ACTIVE_COURSE?.course_id !== PDE_NOTES_META.courseId && summarySubTab !== 'personal') {
+    summarySubTab = 'personal';
+  }
   cardLangOverrides.clear();
   currentPage = 1;
   focusIndex = 0;
@@ -791,37 +832,72 @@ function renderNotesPdfView() {
 
 function renderSummaryView() {
   const modeBarEl = document.getElementById('summary-mode-bar');
+  const modeActionsEl = document.getElementById('summary-mode-actions');
   const emptyEl = document.getElementById('summary-course-empty');
   const knowledgePaneEl = document.getElementById('summary-knowledge-pane');
   const notesPaneEl = document.getElementById('summary-notes-pane');
+  const personalPaneEl = document.getElementById('summary-personal-pane');
   const sidebarEl = document.getElementById('summary-sidebar');
   const tocEl = document.getElementById('summary-toc');
   const mainEl = document.getElementById('summary-main');
   if (!tocEl || !mainEl) return;
 
-  if (ACTIVE_COURSE?.course_id !== PDE_NOTES_META.courseId) {
-    modeBarEl?.classList.add('hidden');
+  const isPde = ACTIVE_COURSE?.course_id === PDE_NOTES_META.courseId;
+  modeBarEl?.classList.remove('hidden');
+
+  const badgeEl = document.getElementById('badge-personal-notes');
+  if (badgeEl) {
+    badgeEl.textContent = String(getCourseNotedQuestions(ALL_QUESTIONS, store).length);
+  }
+
+  document.querySelectorAll('#summary-subtab-switch [data-summary-subtab]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.summarySubtab === summarySubTab);
+  });
+
+  // Top-right full lecture notes PDF download shortcut only relevant on PDE summary/notes subtabs
+  if (modeActionsEl) {
+    modeActionsEl.classList.toggle('hidden', !isPde || summarySubTab === 'personal');
+  }
+
+  // Personal Notes subtab works across ALL courses!
+  if (summarySubTab === 'personal') {
+    emptyEl?.classList.add('hidden');
+    knowledgePaneEl?.classList.add('hidden');
+    notesPaneEl?.classList.add('hidden');
+    personalPaneEl?.classList.remove('hidden');
+    renderPersonalNotesView(personalPaneEl, {
+      course: ACTIVE_COURSE,
+      chapterTree: CHAPTER_KP_TREE,
+      allQuestions: ALL_QUESTIONS,
+      store,
+      state: personalNotesState,
+      isExporting: isExportingPersonalPdf
+    });
+    return;
+  }
+
+  personalPaneEl?.classList.add('hidden');
+
+  if (!isPde) {
     knowledgePaneEl?.classList.add('hidden');
     notesPaneEl?.classList.add('hidden');
     if (emptyEl) {
       emptyEl.classList.remove('hidden');
       emptyEl.innerHTML = `
         <div class="empty-state" style="padding:48px 24px;">
-          <h3>当前课程「${escapeHtml(ACTIVE_COURSE?.name || '')}」暂未收录笔记与知识点总结</h3>
-          <p style="margin:8px 0 18px;color:var(--text-muted);">目前已完成《数学物理方程》完整笔记按章阅读导出与知识点总结，可点击下方按钮快速切换查看。</p>
-          <button type="button" class="btn btn-primary" id="btn-switch-to-pde-summary">切换至《数学物理方程》查看笔记与总结 →</button>
+          <h3>当前课程「${escapeHtml(ACTIVE_COURSE?.name || '')}」暂未收录官方讲义与知识点总结</h3>
+          <p style="margin:8px 0 18px;color:var(--text-muted);">你可以点击上方「个人笔记」汇总导出本课程所有个人笔记，或切换至《数学物理方程》查看讲义总结与完整笔记 PDF。</p>
+          <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary" id="btn-switch-to-personal-notes">查看本课程个人笔记 →</button>
+            <button type="button" class="btn" id="btn-switch-to-pde-summary">切换至《数学物理方程》</button>
+          </div>
         </div>
       `;
     }
     return;
   }
 
-  modeBarEl?.classList.remove('hidden');
   emptyEl?.classList.add('hidden');
-
-  document.querySelectorAll('#summary-subtab-switch [data-summary-subtab]').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.summarySubtab === summarySubTab);
-  });
 
   if (summarySubTab === 'notes') {
     knowledgePaneEl?.classList.add('hidden');
@@ -1058,6 +1134,11 @@ function initSummaryEvents() {
   });
 
   const handleSwitchPde = async e => {
+    if (e.target.closest('#btn-switch-to-personal-notes')) {
+      summarySubTab = 'personal';
+      renderSummaryView();
+      return;
+    }
     const switchPdeBtn = e.target.closest('#btn-switch-to-pde-summary');
     if (switchPdeBtn) {
       const pdeCourse = COURSE_CATALOG.find(c => c.course_id === PDE_NOTES_META.courseId);
@@ -1068,6 +1149,130 @@ function initSummaryEvents() {
     }
   };
   emptyEl?.addEventListener('click', handleSwitchPde);
+
+  // Personal Notes subtab event delegation (search, filter, inline edit, select, export PDF)
+  const personalPaneEl = document.getElementById('summary-personal-pane');
+  let pnSearchTimer = null;
+
+  personalPaneEl?.addEventListener('input', e => {
+    if (e.target.id === 'pn-title-input') {
+      personalNotesState.customTitleByCourse[ACTIVE_COURSE?.course_id || 'pde'] = e.target.value;
+      return;
+    }
+    if (e.target.id === 'pn-search-input') {
+      clearTimeout(pnSearchTimer);
+      pnSearchTimer = setTimeout(() => {
+        personalNotesState.search = e.target.value || '';
+        renderSummaryView();
+      }, 160);
+      return;
+    }
+    if (e.target.matches('textarea[data-pn-edit-id]')) {
+      const qid = e.target.dataset.pnEditId;
+      const val = e.target.value;
+      store.setNote(qid, val);
+      const card = e.target.closest('.pn-card');
+      if (card) {
+        let preview = card.querySelector('.pn-math-preview');
+        if (/\$[^$\n]+\$/.test(val)) {
+          if (!preview) {
+            preview = document.createElement('div');
+            preview.className = 'pn-math-preview';
+            e.target.insertAdjacentElement('afterend', preview);
+          }
+          preview.innerHTML = `<span class="pn-preview-tag">公式预览</span><div class="pn-preview-content">${renderMathHTML(val)}</div>`;
+        } else if (preview) {
+          preview.remove();
+        }
+      }
+      const badgeEl = document.getElementById('badge-personal-notes');
+      if (badgeEl) badgeEl.textContent = String(getCourseNotedQuestions(ALL_QUESTIONS, store).length);
+    }
+  });
+
+  personalPaneEl?.addEventListener('change', e => {
+    if (e.target.id === 'pn-chapter-filter') {
+      personalNotesState.chapter = e.target.value || 'ALL';
+      renderSummaryView();
+      return;
+    }
+    if (e.target.id === 'pn-include-answer') {
+      personalNotesState.includeAnswer = e.target.checked;
+      return;
+    }
+    if (e.target.matches('input[data-pn-select]')) {
+      const qid = e.target.dataset.pnSelect;
+      if (e.target.checked) personalNotesState.deselectedIds.delete(qid);
+      else personalNotesState.deselectedIds.add(qid);
+      renderSummaryView();
+    }
+  });
+
+  personalPaneEl?.addEventListener('click', async e => {
+    if (e.target.closest('[data-pn-goto-practice]')) {
+      switchTab('practice');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    const layoutBtn = e.target.closest('[data-pn-layout]');
+    if (layoutBtn) {
+      personalNotesState.layout = layoutBtn.dataset.pnLayout === 'notes_only' ? 'notes_only' : 'question_then_note';
+      renderSummaryView();
+      return;
+    }
+
+    const selAllBtn = e.target.closest('[data-pn-select-all]');
+    if (selAllBtn) {
+      const selectAll = selAllBtn.dataset.pnSelectAll === '1';
+      const visibleCards = personalPaneEl.querySelectorAll('.pn-card[data-pn-qid]');
+      visibleCards.forEach(c => {
+        const qid = c.dataset.pnQid;
+        if (selectAll) personalNotesState.deselectedIds.delete(qid);
+        else personalNotesState.deselectedIds.add(qid);
+      });
+      renderSummaryView();
+      return;
+    }
+
+    const locBtn = e.target.closest('[data-pn-locate]');
+    if (locBtn) {
+      const qid = locBtn.dataset.pnLocate;
+      const q = QUESTION_BY_ID.get(qid);
+      if (!q) return;
+      filterState.search = '';
+      filterState.type = 'ALL';
+      filterState.paper = q.paper_id;
+      filterState.status = 'ALL';
+      filterState.chapter = 'ALL';
+      filterState.kp = 'ALL';
+      openNoteIds.add(qid);
+      currentPage = 1;
+      const sInp = document.getElementById('filter-search');
+      if (sInp) sInp.value = '';
+      renderFilterSidebar();
+      switchTab('practice');
+      requestAnimationFrame(() => {
+        document.querySelector(`.q-card[data-qid="${CSS.escape(qid)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+      return;
+    }
+
+    const clrBtn = e.target.closest('[data-pn-clear]');
+    if (clrBtn) {
+      const qid = clrBtn.dataset.pnClear;
+      if (!confirm('确定清空本题的个人文字笔记吗？')) return;
+      store.setNote(qid, '');
+      personalNotesState.deselectedIds.delete(qid);
+      renderSummaryView();
+      showToast('已清空本题笔记');
+      return;
+    }
+
+    if (e.target.closest('#btn-export-personal-pdf')) {
+      await exportPersonalNotesPDF();
+    }
+  });
 
   mainEl?.addEventListener('click', async e => {
     const kpBtn = e.target.closest('[data-summary-kp]');
@@ -1280,11 +1485,29 @@ function buildQuestionCardHTML(q, displayIndex) {
 
   const stemFiguresHTML = renderFiguresHTML(q.figures, 'stem', langMode);
   const appendixHTML = renderAttachedAppendixHTML(q.appendix, langMode);
+  const isNoteOpen = openNoteIds.has(q.id);
+  const hasNote = Boolean(note.trim());
+  const noteHasMath = hasNote && /\$[^$\n]+\$/.test(note);
+
+  const noteBoxHTML = `
+    <div class="q-note-box">
+      <div class="q-note-head">
+        <span>我的本题笔记（支持文字与 $...$ 公式，自动云端同步）</span>
+        <button type="button" class="q-note-goto-btn" data-act="goto-my-notes" data-id="${escapeHtml(q.id)}">前往「个人笔记」汇总导出 PDF →</button>
+      </div>
+      <textarea data-note-id="${escapeHtml(q.id)}" placeholder="记录解题思路、易错点或公式口诀...">${escapeHtml(note)}</textarea>
+      ${
+        noteHasMath
+          ? `<div class="pn-math-preview"><span class="pn-preview-tag">公式预览</span><div class="pn-preview-content">${renderMathHTML(note)}</div></div>`
+          : ''
+      }
+    </div>
+  `;
 
   const answerSectionHTML = isRevealed ? `
     <div class="q-answer-panel">
       <div class="q-answer-header">
-        <span class="q-answer-title">📖 参考答案与完整解析${ACTIVE_COURSE.bilingual ? ' / Solution' : ''}</span>
+        <span class="q-answer-title">参考答案与完整解析${ACTIVE_COURSE.bilingual ? ' / Solution' : ''}</span>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
           ${cardLangSwitch}
           ${sourceBadge}
@@ -1295,13 +1518,10 @@ function buildQuestionCardHTML(q, displayIndex) {
       </div>
       <div class="q-answer-body">${renderBilingualTextHTML(q.answer, q.answer_zh, langMode, '中文解析')}</div>
       ${renderFiguresHTML(q.figures, 'answer', langMode)}
-      ${q.answer_note ? `<div class="q-answer-note">💡 ${renderMathHTML(q.answer_note)}</div>` : ''}
-      <div class="q-note-box">
-        <div style="font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">✏️ 我的解题笔记（自动保存）</div>
-        <textarea data-note-id="${escapeHtml(q.id)}" placeholder="记录易错点、公式口诀或老师强调的考点...">${escapeHtml(note)}</textarea>
-      </div>
+      ${q.answer_note ? `<div class="q-answer-note">${renderMathHTML(q.answer_note)}</div>` : ''}
+      ${noteBoxHTML}
     </div>
-  ` : '';
+  ` : (isNoteOpen ? `<div class="q-standalone-note-wrap">${noteBoxHTML}</div>` : '');
 
   return `
     <article class="q-card ${isWrong ? 'is-wrong' : ''} ${isMastered ? 'is-mastered' : ''}" data-qid="${escapeHtml(q.id)}">
@@ -1325,10 +1545,13 @@ function buildQuestionCardHTML(q, displayIndex) {
 
       <div class="q-actions-bar">
         <button class="btn btn-answer-reveal ${isRevealed ? 'open' : ''}" data-act="reveal" data-id="${escapeHtml(q.id)}">
-          ${isRevealed ? '▲ 隐藏参考答案' : '👁 点击查看答案'}
+          ${isRevealed ? '▲ 隐藏参考答案' : '点击查看答案'}
         </button>
 
         <div class="q-actions-right">
+          <button class="btn btn-sm btn-note ${hasNote || isNoteOpen ? 'active' : ''}" data-act="toggle-note" data-id="${escapeHtml(q.id)}" title="为本题书写文字笔记并自动汇总到「个人笔记」">
+            ${hasNote ? '个人笔记（已记）' : '个人笔记'}
+          </button>
           <button class="btn btn-sm btn-wrong ${isWrong ? 'active' : ''}" data-act="wrong" data-id="${escapeHtml(q.id)}">
             ${isWrong ? '★ 已入错题库' : '☆ 加入错题库'}
           </button>
@@ -2025,6 +2248,81 @@ async function exportExamPDF(showAnswers) {
   }
 }
 
+async function exportPersonalNotesPDF() {
+  if (isExportingPersonalPdf) {
+    showToast('正在生成专属笔记 PDF，请稍候...');
+    return;
+  }
+
+  const kw = (personalNotesState.search || '').trim().toLowerCase();
+  const notedAll = getCourseNotedQuestions(ALL_QUESTIONS, store).filter(q => {
+    if (personalNotesState.chapter !== 'ALL' && (q.chapter || '其他专题') !== personalNotesState.chapter) return false;
+    if (!kw) return true;
+    const blob = [store.getNote(q.id), q.stem, q.stem_zh, q.paper_id, q.chapter, q.question_type, ...(q.knowledge_points || [])]
+      .join(' ')
+      .toLowerCase();
+    return blob.includes(kw);
+  });
+
+  const selectedQs = notedAll.filter(q => !personalNotesState.deselectedIds.has(q.id));
+  if (!selectedQs.length) {
+    showToast('请至少勾选一道含笔记的题目再导出 PDF');
+    return;
+  }
+
+  const courseId = ACTIVE_COURSE?.course_id || 'pde';
+  const courseName = ACTIVE_COURSE?.name || '数学物理方程';
+  const title =
+    (personalNotesState.customTitleByCourse[courseId] || '').trim() ||
+    `《${courseName}》个人专属笔记`;
+  const layout = personalNotesState.layout === 'notes_only' ? 'notes_only' : 'question_then_note';
+  const includeAnswer = layout === 'question_then_note' && Boolean(personalNotesState.includeAnswer);
+
+  const entries = selectedQs.map(q => ({
+    question: q,
+    note: store.getNote(q.id),
+    sourceLabel: `${formatPaperBadge(q)} · ${q.question_type || '题'} 第${q.question_number}题`
+  }));
+
+  const safeBase = title.replace(/[\\/:*?"<>|]/g, '_');
+  const suffix = layout === 'notes_only' ? '_仅笔记版' : (includeAnswer ? '_题上记下含答案版' : '_题上记下版');
+  const filename = `${safeBase}${suffix}.pdf`;
+
+  const btn = document.getElementById('btn-export-personal-pdf');
+  const origText = btn?.textContent || '导出专属笔记 PDF';
+
+  isExportingPersonalPdf = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '正在生成专属笔记 PDF...';
+  }
+  showToast(`正在生成高清 A4 专属笔记 PDF（共 ${entries.length} 题），即将自动下载...`, 2600);
+
+  try {
+    const { blob, pageCount } = await generatePersonalNotesPdfBlob({
+      title,
+      courseName,
+      layout,
+      includeAnswer,
+      entries,
+      onProgress(curr, total) {
+        if (btn) btn.textContent = `正在生成笔记 PDF (${curr}/${total} 页)...`;
+      }
+    });
+    downloadBlob(blob, filename);
+    showToast(`已直接下载专属笔记（共 ${pageCount} 页）：${filename}`, 3800);
+  } catch (err) {
+    console.error('Personal notes PDF export failed:', err);
+    showToast(`专属笔记 PDF 生成失败：${err?.message || '请稍后重试'}`, 4200);
+  } finally {
+    isExportingPersonalPdf = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  }
+}
+
 function downloadTexSource(showAnswers) {
   const basketItems = store.getPaperItems().filter(it => QUESTION_BY_ID.has(it.id));
   const sections = groupPaperSections(basketItems, QUESTION_BY_ID, getEffectiveCourseTypeOrder());
@@ -2346,6 +2644,14 @@ function bindEvents() {
     if (act === 'reveal') {
       if (revealedIds.has(qid)) revealedIds.delete(qid);
       else revealedIds.add(qid);
+    } else if (act === 'toggle-note') {
+      if (openNoteIds.has(qid)) openNoteIds.delete(qid);
+      else openNoteIds.add(qid);
+    } else if (act === 'goto-my-notes') {
+      summarySubTab = 'personal';
+      switchTab('summary');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
     } else if (act === 'wrong') {
       const nowWrong = store.toggleWrong(qid);
       showToast(nowWrong ? '★ 已加入错题库' : '已移出错题库');
@@ -2364,7 +2670,25 @@ function bindEvents() {
 
   const handleNoteInput = e => {
     if (e.target.matches('textarea[data-note-id]')) {
-      store.setNote(e.target.dataset.noteId, e.target.value);
+      const qid = e.target.dataset.noteId;
+      const val = e.target.value;
+      store.setNote(qid, val);
+      const box = e.target.closest('.q-note-box');
+      if (box) {
+        let preview = box.querySelector('.pn-math-preview');
+        if (/\$[^$\n]+\$/.test(val)) {
+          if (!preview) {
+            preview = document.createElement('div');
+            preview.className = 'pn-math-preview';
+            e.target.insertAdjacentElement('afterend', preview);
+          }
+          preview.innerHTML = `<span class="pn-preview-tag">公式预览</span><div class="pn-preview-content">${renderMathHTML(val)}</div>`;
+        } else if (preview) {
+          preview.remove();
+        }
+      }
+      const badgeEl = document.getElementById('badge-personal-notes');
+      if (badgeEl) badgeEl.textContent = String(getCourseNotedQuestions(ALL_QUESTIONS, store).length);
     }
   };
 

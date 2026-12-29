@@ -6,24 +6,27 @@
   <meta name="theme-color" content="#0c2340" id="meta-theme-color">
   <title>海德学院数学专业课程 · 历年真题库与智能组卷系统（中国海洋大学）</title>
   <script>
-    // Apply saved Dark Mode immediately before first paint to prevent white flash
+    // Apply saved theme (light / green / dark) immediately before first paint to prevent flash
     (function(){
       try {
-        if (localStorage.getItem('ouc_pde_theme') === 'dark') {
-          document.documentElement.dataset.theme = 'dark';
+        var t = localStorage.getItem('ouc_pde_theme');
+        if (t === 'dark' || t === 'green') {
+          document.documentElement.dataset.theme = t;
+          var mc = document.getElementById('meta-theme-color');
+          if (mc) mc.setAttribute('content', t === 'dark' ? '#0b1120' : '#133a2c');
         }
       } catch(e) {}
     })();
   </script>
   <!-- Local vendored KaTeX (falls back to jsDelivr CDN automatically if needed) -->
   <link rel="stylesheet" href="./assets/katex/katex.min.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css';">
-  <link rel="stylesheet" href="./css/style.css?v=20261229g">
-  <link rel="stylesheet" href="./css/exam-print.css?v=20261229g">
+  <link rel="stylesheet" href="./css/style.css?v=20261229h">
+  <link rel="stylesheet" href="./css/exam-print.css?v=20261229h">
 </head>
 <body>
   <!-- ================= OUC (@stu.ouc.edu.cn) AUTHENTICATION PORTAL ================= -->
   <section id="auth-screen" class="auth-screen">
-    <button type="button" class="auth-theme-fab" data-toggle-theme title="切换深色护眼模式 / 浅色模式">深色模式</button>
+    <button type="button" class="auth-theme-fab" data-toggle-theme title="点击循环切换配色：浅色 / 浅绿护眼 / 深色">配色：浅色</button>
     <div class="auth-shell">
       <div class="auth-hero">
         <div>
@@ -187,7 +190,7 @@
         <div class="topbar-actions">
           <span class="sync-pill" id="cloud-sync-pill" title="错题库、笔记与历史模拟试卷自动同步至云端">云端已同步</span>
           <span class="user-email-pill" id="topbar-user-email" title=""></span>
-          <button class="icon-btn-dark" data-toggle-theme title="切换深色护眼模式 / 浅色模式">深色</button>
+          <button class="icon-btn-dark" data-toggle-theme title="点击循环切换配色：浅色 / 浅绿护眼 / 深色">浅色</button>
           <button class="icon-btn-dark" id="btn-backup-modal" title="导出或导入本地 JSON 备份">
             备份
           </button>
@@ -349,7 +352,8 @@
           <div class="toolbar-left">
             <div class="segmented" id="summary-subtab-switch">
               <button type="button" class="active" data-summary-subtab="summary">知识点总结</button>
-              <button type="button" data-summary-subtab="notes">完整笔记（分章阅读与导出）</button>
+              <button type="button" data-summary-subtab="notes">完整笔记<span class="hide-xs">（分章阅读与导出）</span></button>
+              <button type="button" data-summary-subtab="personal">个人笔记 <span class="summary-subtab-cnt" id="badge-personal-notes">0</span></button>
             </div>
           </div>
           <div class="toolbar-right" id="summary-mode-actions">
@@ -417,6 +421,9 @@
             </div>
           </div>
         </div>
+
+        <!-- Sub-view C: Aggregated Personal Text Notes & Dual-Layout PDF Exporter -->
+        <div class="pn-pane hidden" id="summary-personal-pane"></div>
       </section>
 
       <!-- ================= VIEW 3: WRONG QUESTIONS BANK ================= -->
@@ -737,6 +744,6 @@
   <!-- Local vendored KaTeX + Supabase JS SDK (with CDN fallback) -->
   <script src="./assets/katex/katex.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js';document.head.appendChild(s);"></script>
   <script src="./assets/supabase/supabase.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js';document.head.appendChild(s);"></script>
-  <script type="module" src="./js/app.js?v=20261229g"></script>
+  <script type="module" src="./js/app.js?v=20261229h"></script>
 </body>
 </html>

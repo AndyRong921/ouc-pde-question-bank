@@ -16,15 +16,15 @@
  *    Displays Root -> all Chapters -> all Leaves in a 3-tier left-to-right tree.
  */
 
-import { escapeHtml } from './mathRenderer.js?v=20261229g';
+import { escapeHtml } from './mathRenderer.js?v=20261229h';
 
 const BRANCH_PALETTES = [
-  { key: 'navy', stroke: '#1d4ed8', soft: '#eff6ff', border: '#93c5fd', darkStroke: '#60a5fa', darkSoft: '#172554', darkBorder: '#1e40af' },
-  { key: 'teal', stroke: '#0f766e', soft: '#f0fdfa', border: '#99f6e4', darkStroke: '#2dd4bf', darkSoft: '#134e4a', darkBorder: '#115e59' },
-  { key: 'indigo', stroke: '#4338ca', soft: '#eef2ff', border: '#a5b4fc', darkStroke: '#818cf8', darkSoft: '#1e1b4b', darkBorder: '#3730a3' },
-  { key: 'amber', stroke: '#b45309', soft: '#fffbeb', border: '#fcd34d', darkStroke: '#fbbf24', darkSoft: '#451a03', darkBorder: '#92400e' },
-  { key: 'sky', stroke: '#0369a1', soft: '#f0f9ff', border: '#7dd3fc', darkStroke: '#38bdf8', darkSoft: '#0c4a6e', darkBorder: '#075985' },
-  { key: 'slate', stroke: '#475569', soft: '#f8fafc', border: '#cbd5e1', darkStroke: '#94a3b8', darkSoft: '#1e293b', darkBorder: '#334155' }
+  { key: 'navy', stroke: '#1d4ed8', greenStroke: '#155e42', soft: '#eff6ff', border: '#93c5fd', darkStroke: '#60a5fa', darkSoft: '#172554', darkBorder: '#1e40af' },
+  { key: 'teal', stroke: '#0f766e', greenStroke: '#0f766e', soft: '#f0fdfa', border: '#99f6e4', darkStroke: '#2dd4bf', darkSoft: '#134e4a', darkBorder: '#115e59' },
+  { key: 'indigo', stroke: '#4338ca', greenStroke: '#2b6cb0', soft: '#eef2ff', border: '#a5b4fc', darkStroke: '#818cf8', darkSoft: '#1e1b4b', darkBorder: '#3730a3' },
+  { key: 'amber', stroke: '#b45309', greenStroke: '#9c5a0e', soft: '#fffbeb', border: '#fcd34d', darkStroke: '#fbbf24', darkSoft: '#451a03', darkBorder: '#92400e' },
+  { key: 'sky', stroke: '#0369a1', greenStroke: '#0e7490', soft: '#f0f9ff', border: '#7dd3fc', darkStroke: '#38bdf8', darkSoft: '#0c4a6e', darkBorder: '#075985' },
+  { key: 'slate', stroke: '#475569', greenStroke: '#3f6250', soft: '#f8fafc', border: '#cbd5e1', darkStroke: '#94a3b8', darkSoft: '#1e293b', darkBorder: '#334155' }
 ];
 
 let activeResizeObserver = null;
@@ -34,8 +34,10 @@ function getPalette(index) {
 }
 
 function getStrokeColor(palette) {
-  const isDark = document.documentElement.dataset.theme === 'dark';
-  return isDark ? palette.darkStroke : palette.stroke;
+  const theme = document.documentElement.dataset.theme;
+  if (theme === 'dark') return palette.darkStroke;
+  if (theme === 'green') return palette.greenStroke || palette.stroke;
+  return palette.stroke;
 }
 
 /**
