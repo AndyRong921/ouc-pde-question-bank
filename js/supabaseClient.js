@@ -377,7 +377,7 @@ export async function fetchProtectedQuestionBank({ courseId = 'pde', forceRefres
       .order('variant', { ascending: true }),
     sb
       .from('exam_questions')
-      .select('id, paper_id, course_id, section_index, section_label, raw_section_title, question_type, question_number, score, stem, stem_zh, answer, answer_zh, answer_source, answer_note, chapter, knowledge_points, figures, appendix')
+      .select('id, paper_id, course_id, section_index, section_label, raw_section_title, question_type, question_mode, question_number, score, stem, stem_zh, answer, answer_zh, answer_source, answer_note, chapter, knowledge_points, figures, appendix')
       .eq('course_id', courseId)
       .order('paper_id', { ascending: false })
       .order('section_index', { ascending: true })

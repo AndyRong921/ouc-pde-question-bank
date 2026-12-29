@@ -11,20 +11,20 @@
  * - Dark Mode (preserving pure white A4 paper & blue answers), Cloud Sync, Campus Anonymous Top 20
  */
 
-import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229n';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229n';
-import { makeDefaultHeader, store } from './store.js?v=20261229n';
-import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229n';
-import { generateDirectExamPdfBlob, generatePersonalNotesPdfBlob } from './pdfExporter.js?v=20261229n';
-import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229n';
-import { getCourseNotedQuestions, renderPersonalNotesView } from './personalNotes.js?v=20261229n';
-import { getMasteryRank, MASTERY_RANKS } from './masteryRanks.js?v=20261229n';
+import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229o';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229o';
+import { makeDefaultHeader, store } from './store.js?v=20261229o';
+import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229o';
+import { generateDirectExamPdfBlob, generatePersonalNotesPdfBlob } from './pdfExporter.js?v=20261229o';
+import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229o';
+import { getCourseNotedQuestions, renderPersonalNotesView } from './personalNotes.js?v=20261229o';
+import { getMasteryRank, MASTERY_RANKS } from './masteryRanks.js?v=20261229o';
 import {
   getUnreadReleaseStatus,
   markCourseReleasesSeen,
   renderScopedChangelogModalHTML
-} from './changelog.js?v=20261229n';
-import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229n';
+} from './changelog.js?v=20261229o';
+import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229o';
 import {
   clearUnlockedCourseMemory,
   deleteSharedPaper,
@@ -44,14 +44,14 @@ import {
   toggleSharedPaperLike,
   unlockPasswordCourse,
   updateMyNickname
-} from './supabaseClient.js?v=20261229n';
+} from './supabaseClient.js?v=20261229o';
 import {
   initAuthUI,
   openPasswordResetModal,
   showAuthChecking,
   showAuthPortal,
   showMainAppShell
-} from './authUI.js?v=20261229n';
+} from './authUI.js?v=20261229o';
 
 const LOCAL_LATEX_URL = 'http://127.0.0.1:8765';
 const PAGE_SIZE = 15;
@@ -123,6 +123,7 @@ let allExpandedOnPage = false;
 let filterState = {
   search: '',
   type: 'ALL',
+  mode: 'ALL',
   paper: 'ALL',
   status: 'ALL',
   chapter: 'ALL',
@@ -460,15 +461,33 @@ function renderCourseSwitcher() {
   }
 }
 
+function getPaperCategory(obj) {
+  const v = `${obj?.variant || ''} ${obj?.paper_id || ''}`;
+  if (/tutorial/i.test(v)) return 'tutorial';
+  if (/assignment/i.test(v)) return 'assignment';
+  if (/\btest\b/i.test(v)) return 'test';
+  return 'exam';
+}
+
+function getPaperSortRank(obj) {
+  const cat = getPaperCategory(obj);
+  if (cat === 'exam') return 0;
+  if (cat === 'test') return 1;
+  if (cat === 'assignment') return 2;
+  return 3;
+}
+
 function indexLoadedPapers(papers, { fromCache = false, preloadedTopWrong = null } = {}) {
   bankFromCache = Boolean(fromCache);
   campusTopWrong = preloadedTopWrong;
 
   ALL_PAPERS = (papers || []).slice().sort((a, b) => {
-    // For Bayesian courses, place Exams before Tutorials cleanly, then newest year first
-    const aIsTut = /tutorial/i.test(a.variant || '') || /tutorial/i.test(a.paper_id || '');
-    const bIsTut = /tutorial/i.test(b.variant || '') || /tutorial/i.test(b.paper_id || '');
-    if (aIsTut !== bIsTut) return aIsTut ? 1 : -1;
+    const rankA = getPaperSortRank(a);
+    const rankB = getPaperSortRank(b);
+    if (rankA !== rankB) return rankA - rankB;
+    if (rankA === 2) {
+      return String(a.paper_id || '').localeCompare(String(b.paper_id || ''), undefined, { numeric: true });
+    }
     if (b.year !== a.year) return b.year - a.year;
     return String(a.variant || '').localeCompare(String(b.variant || ''), undefined, { numeric: true });
   });
@@ -565,7 +584,7 @@ async function activateCourse(courseMeta, { preloadedRecord = null, forceRefresh
 
   // Reset per-view filters & expanded state cleanly when changing course
   filterState = {
-    search: '', type: 'ALL', paper: 'ALL', status: 'ALL',
+    search: '', type: 'ALL', mode: 'ALL', paper: 'ALL', status: 'ALL',
     chapter: 'ALL', kp: 'ALL', dedupe: false, shuffle: false
   };
   wrongFilter = { chapter: 'ALL', type: 'ALL' };
@@ -676,12 +695,17 @@ function getFilteredQuestions() {
   const kw = filterState.search.trim().toLowerCase();
   let list = ALL_QUESTIONS.filter(q => {
     if (filterState.type !== 'ALL' && q.question_type !== filterState.type) return false;
+    if (filterState.mode !== 'ALL' && q.question_mode !== filterState.mode) return false;
     if (filterState.paper === 'RECENT_5') {
       if (q.year < 2020) return false;
     } else if (filterState.paper === 'ONLY_EXAMS') {
-      if (/tutorial/i.test(q.variant || '') || /tutorial/i.test(q.paper_id || '')) return false;
+      if (getPaperCategory(q) !== 'exam') return false;
+    } else if (filterState.paper === 'ONLY_TESTS') {
+      if (getPaperCategory(q) !== 'test') return false;
+    } else if (filterState.paper === 'ONLY_ASSIGNMENTS') {
+      if (getPaperCategory(q) !== 'assignment') return false;
     } else if (filterState.paper === 'ONLY_TUTORIALS') {
-      if (!/tutorial/i.test(q.variant || '') && !/tutorial/i.test(q.paper_id || '')) return false;
+      if (getPaperCategory(q) !== 'tutorial') return false;
     } else if (filterState.paper !== 'ALL' && q.paper_id !== filterState.paper) {
       return false;
     }
@@ -1680,6 +1704,7 @@ function initSummaryEvents() {
       if (!q) return;
       filterState.search = '';
       filterState.type = 'ALL';
+      filterState.mode = 'ALL';
       filterState.paper = q.paper_id;
       filterState.status = 'ALL';
       filterState.chapter = 'ALL';
@@ -1718,6 +1743,7 @@ function initSummaryEvents() {
       const kp = kpBtn.dataset.summaryKp;
       filterState.search = '';
       filterState.type = 'ALL';
+      filterState.mode = 'ALL';
       filterState.paper = 'ALL';
       filterState.status = 'ALL';
       filterState.chapter = 'ALL';
@@ -1740,7 +1766,8 @@ function formatPaperOptionLabel(p) {
   if (ACTIVE_COURSE.course_id === 'pde') {
     return `${p.year} 秋季 ${p.variant}卷${p.college ? ' · ' + p.college : ''} (${p.questions.length}题)`;
   }
-  const tag = /tutorial/i.test(p.variant || '') ? '📝' : '📄';
+  const cat = getPaperCategory(p);
+  const tag = cat === 'tutorial' ? '[习题]' : (cat === 'assignment' ? '[作业]' : (cat === 'test' ? '[测试]' : '[期末]'));
   return `${tag} ${p.paper_title || p.paper_id} (${p.questions.length}题)`;
 }
 
@@ -1759,15 +1786,39 @@ function renderFilterSidebar() {
   });
   typeWrap.innerHTML = chipsHtml;
 
+  const modeGroup = document.getElementById('filter-mode-group');
+  const modeWrap = document.getElementById('filter-mode-chips');
+  const theoryCount = ALL_QUESTIONS.filter(q => q.question_mode === 'theory').length;
+  const codeCount = ALL_QUESTIONS.filter(q => q.question_mode === 'code').length;
+  const hasModes = theoryCount > 0 || codeCount > 0;
+  if (modeGroup && modeWrap) {
+    modeGroup.classList.toggle('hidden', !hasModes);
+    if (hasModes) {
+      modeWrap.innerHTML = `
+        <button class="filter-chip ${filterState.mode === 'ALL' ? 'active' : ''}" data-qmode="ALL">全部 <span class="chip-cnt">${ALL_QUESTIONS.length}</span></button>
+        <button class="filter-chip ${filterState.mode === 'theory' ? 'active' : ''}" data-qmode="theory">理论题 <span class="chip-cnt">${theoryCount}</span></button>
+        <button class="filter-chip ${filterState.mode === 'code' ? 'active' : ''}" data-qmode="code">代码题 <span class="chip-cnt">${codeCount}</span></button>
+      `;
+    }
+  }
+
   const paperSel = document.getElementById('filter-paper-select');
   const prevVal = filterState.paper;
-  const quickOpts = ACTIVE_COURSE.course_id === 'pde'
-    ? `<option value="RECENT_5">近 5 年真题（2020–2024）</option>`
-    : `<option value="ONLY_EXAMS">仅看历年期末 / 模拟真题</option>
-       <option value="ONLY_TUTORIALS">仅看 Tutorial 习题课</option>`;
+  let quickOpts = '';
+  if (ACTIVE_COURSE.course_id === 'pde') {
+    quickOpts = `<option value="RECENT_5">近 5 年真题（2020–2024）</option>`;
+  } else {
+    const hasTests = ALL_PAPERS.some(p => getPaperCategory(p) === 'test');
+    const hasAssignments = ALL_PAPERS.some(p => getPaperCategory(p) === 'assignment');
+    const hasTutorials = ALL_PAPERS.some(p => getPaperCategory(p) === 'tutorial');
+    quickOpts = `<option value="ONLY_EXAMS">仅看历年期末 / 模拟真题</option>`
+      + (hasTests ? `<option value="ONLY_TESTS">仅看海德阶段测试（Test）</option>` : '')
+      + (hasAssignments ? `<option value="ONLY_ASSIGNMENTS">仅看 Assignment 作业</option>` : '')
+      + (hasTutorials ? `<option value="ONLY_TUTORIALS">仅看 Tutorial 习题课</option>` : '');
+  }
 
   paperSel.innerHTML = `
-    <option value="ALL">全部试卷 / 习题课（共 ${ALL_PAPERS.length} 套）</option>
+    <option value="ALL">全部试卷 / 作业 / 习题（共 ${ALL_PAPERS.length} 套）</option>
     ${quickOpts}
   ` + ALL_PAPERS.map(p =>
     `<option value="${escapeHtml(p.paper_id)}">${escapeHtml(formatPaperOptionLabel(p))}</option>`
@@ -1913,6 +1964,13 @@ function buildQuestionCardHTML(q, displayIndex) {
 
   const sectionLabel = q.section_label ? `${q.section_label} · ` : '';
 
+  let modeBadge = '';
+  if (q.question_mode === 'theory') {
+    modeBadge = `<span class="badge badge-mode-theory" title="理论推导、概念选择、读附录输出或手写 Stan 均归为理论题">理论题</span>`;
+  } else if (q.question_mode === 'code') {
+    modeBadge = `<span class="badge badge-mode-code" title="需编写并运行 R 脚本 / .R 文件的代码题">代码题</span>`;
+  }
+
   const cardLangSwitch = ACTIVE_COURSE.bilingual ? `
     <div class="q-lang-mini" data-card-lang-for="${escapeHtml(q.id)}" title="切换本题中英文显示">
       <button class="${langMode === 'en' ? 'active' : ''}" data-card-lang="en" data-id="${escapeHtml(q.id)}">EN</button>
@@ -1967,6 +2025,7 @@ function buildQuestionCardHTML(q, displayIndex) {
         <div class="q-meta-badges">
           <span class="badge badge-paper">${escapeHtml(formatPaperBadge(q))}</span>
           <span class="badge badge-type">${escapeHtml(sectionLabel)}${escapeHtml(q.question_type)} · 第${q.question_number}题</span>
+          ${modeBadge}
           ${q.score ? `<span class="badge badge-score">${q.score} 分</span>` : ''}
           ${freqBadge}
           ${kpBadges}
@@ -2014,8 +2073,12 @@ function renderPracticeView() {
 
   const pills = [];
   if (filterState.type !== 'ALL') pills.push(`题型：${filterState.type}`);
+  if (filterState.mode === 'theory') pills.push('题类：理论题');
+  else if (filterState.mode === 'code') pills.push('题类：代码题');
   if (filterState.paper === 'RECENT_5') pills.push('近5年真题');
   else if (filterState.paper === 'ONLY_EXAMS') pills.push('仅期末/模拟考');
+  else if (filterState.paper === 'ONLY_TESTS') pills.push('仅海德阶段测试');
+  else if (filterState.paper === 'ONLY_ASSIGNMENTS') pills.push('仅 Assignment 作业');
   else if (filterState.paper === 'ONLY_TUTORIALS') pills.push('仅 Tutorial');
   else if (filterState.paper !== 'ALL') pills.push(`试卷：${filterState.paper}`);
   if (filterState.chapter !== 'ALL') pills.push(`章节：${filterState.chapter}`);
@@ -2760,6 +2823,7 @@ function runSmartGenerate({ preferWrong = false, preferRecent = true, onlyExams 
   const defaultScoreMap = {
     '简答题': 3, '解答题': 6, '计算题': 10, '证明题': 10, '综合题': 10,
     'True / False (判断题)': 16,
+    'Multiple Choice & Short Answer (选择与简答)': 2,
     'Posterior & Prior Derivation (后验与先验推导)': 24,
     'MCMC & Sampling (MCMC与采样算法)': 25,
     'Hierarchical Models & Stan (层次模型与Stan建模)': 25,
@@ -2774,7 +2838,7 @@ function runSmartGenerate({ preferWrong = false, preferRecent = true, onlyExams 
     if (count <= 0) continue;
     let pool = ALL_QUESTIONS.filter(q => q.question_type === typeName);
     if (onlyExams) {
-      const examOnly = pool.filter(q => !/tutorial/i.test(q.variant || '') && !/tutorial/i.test(q.paper_id || ''));
+      const examOnly = pool.filter(q => getPaperCategory(q) === 'exam');
       if (examOnly.length >= count) pool = examOnly;
     }
 
@@ -2782,7 +2846,7 @@ function runSmartGenerate({ preferWrong = false, preferRecent = true, onlyExams 
       const kpMatch = selectedKPs.size > 0
         ? (q.knowledge_points || []).some(k => selectedKPs.has(k))
         : true;
-      const isExam = !/tutorial/i.test(q.variant || '') && !/tutorial/i.test(q.paper_id || '');
+      const isExam = getPaperCategory(q) === 'exam';
       let weight = Math.random() * 10;
       if (selectedKPs.size > 0 && kpMatch) weight += 100;
       if (preferWrong && store.isWrong(q.id)) weight += 60;
@@ -2827,7 +2891,11 @@ function runSmartGenerate({ preferWrong = false, preferRecent = true, onlyExams 
   }
 
   // For Bayesian 4-question standard exam matching 2024 scan, normalize 4-question sum cleanly to 100 if user picked 4 big questions
-  if (isEn && picked.length === 4 && picked.every(p => p.typeName !== 'True / False (判断题)')) {
+  if (
+    isEn &&
+    picked.length === 4 &&
+    picked.every(p => p.typeName !== 'True / False (判断题)' && p.typeName !== 'Multiple Choice & Short Answer (选择与简答)')
+  ) {
     const scanScores = [22, 26, 24, 28];
     picked.forEach((p, idx) => { p.score = scanScores[idx]; });
   }
@@ -3530,6 +3598,16 @@ function bindEvents() {
     renderPracticeView();
   });
 
+  document.getElementById('filter-mode-chips')?.addEventListener('click', e => {
+    const btn = e.target.closest('.filter-chip[data-qmode]');
+    if (!btn) return;
+    filterState.mode = btn.dataset.qmode || 'ALL';
+    currentPage = 1;
+    focusIndex = 0;
+    renderFilterSidebar();
+    renderPracticeView();
+  });
+
   document.getElementById('filter-paper-select').addEventListener('change', e => {
     filterState.paper = e.target.value;
     currentPage = 1;
@@ -3583,7 +3661,7 @@ function bindEvents() {
 
   document.getElementById('btn-reset-filters').addEventListener('click', () => {
     filterState = {
-      search: '', type: 'ALL', paper: 'ALL', status: 'ALL',
+      search: '', type: 'ALL', mode: 'ALL', paper: 'ALL', status: 'ALL',
       chapter: 'ALL', kp: 'ALL', dedupe: false, shuffle: false
     };
     document.getElementById('filter-search').value = '';

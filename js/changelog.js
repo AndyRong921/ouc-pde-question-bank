@@ -8,7 +8,7 @@
  *    - 密码受保护课程的专属更新由服务端按课程返回（remoteCourseChangelog），同样仅在该题库内提醒。
  */
 
-import { escapeHtml } from './mathRenderer.js?v=20261229n';
+import { escapeHtml } from './mathRenderer.js?v=20261229o';
 
 export const GLOBAL_RELEASE = {
   version: '2026.12.29-r4',

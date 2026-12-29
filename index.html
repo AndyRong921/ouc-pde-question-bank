@@ -20,8 +20,8 @@
   </script>
   <!-- Local vendored KaTeX (falls back to jsDelivr CDN automatically if needed) -->
   <link rel="stylesheet" href="./assets/katex/katex.min.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css';">
-  <link rel="stylesheet" href="./css/style.css?v=20261229n">
-  <link rel="stylesheet" href="./css/exam-print.css?v=20261229n">
+  <link rel="stylesheet" href="./css/style.css?v=20261229o">
+  <link rel="stylesheet" href="./css/exam-print.css?v=20261229o">
 </head>
 <body>
   <!-- ================= OUC (@stu.ouc.edu.cn) AUTHENTICATION PORTAL ================= -->
@@ -249,6 +249,11 @@
             <div class="filter-group">
               <div class="filter-title"><span>按题型筛选（原卷大题）</span></div>
               <div class="chip-list" id="filter-type-chips"></div>
+            </div>
+
+            <div class="filter-group hidden" id="filter-mode-group">
+              <div class="filter-title"><span>按题类筛选（理论题 / 代码题）</span></div>
+              <div class="chip-list" id="filter-mode-chips"></div>
             </div>
 
             <div class="filter-group">
@@ -892,6 +897,6 @@
   <!-- Local vendored KaTeX + Supabase JS SDK (with CDN fallback) -->
   <script src="./assets/katex/katex.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js';document.head.appendChild(s);"></script>
   <script src="./assets/supabase/supabase.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js';document.head.appendChild(s);"></script>
-  <script type="module" src="./js/app.js?v=20261229n"></script>
+  <script type="module" src="./js/app.js?v=20261229o"></script>
 </body>
 </html>

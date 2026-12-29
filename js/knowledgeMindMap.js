@@ -16,7 +16,7 @@
  *    Displays Root -> all Chapters -> all Leaves in a 3-tier left-to-right tree.
  */
 
-import { escapeHtml } from './mathRenderer.js?v=20261229n';
+import { escapeHtml } from './mathRenderer.js?v=20261229o';
 
 const BRANCH_PALETTES = [
   { key: 'navy', stroke: '#1d4ed8', greenStroke: '#155e42', soft: '#eff6ff', border: '#93c5fd', darkStroke: '#60a5fa', darkSoft: '#172554', darkBorder: '#1e40af' },

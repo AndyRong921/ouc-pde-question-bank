@@ -7118,6 +7118,45 @@ html[data-theme="green"] .changelog-scope-pill.scope-course {
   border-color: #a7d1b5;
 }
 
+/* Theory vs Code Question Mode Badges */
+.badge-mode-theory {
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+  font-weight: 700;
+}
+
+.badge-mode-code {
+  background: #f3e8ff;
+  color: #7e22ce;
+  border: 1px solid #d8b4fe;
+  font-weight: 700;
+}
+
+html[data-theme="green"] .badge-mode-theory {
+  background: #dcf2e5;
+  color: #0f5c45;
+  border-color: #a7d1b5;
+}
+
+html[data-theme="green"] .badge-mode-code {
+  background: #efe6fb;
+  color: #6b21a8;
+  border-color: #d4baf5;
+}
+
+html[data-theme="dark"] .badge-mode-theory {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.36);
+}
+
+html[data-theme="dark"] .badge-mode-code {
+  background: rgba(192, 132, 252, 0.18);
+  color: #d8b4fe;
+  border-color: rgba(192, 132, 252, 0.4);
+}
+
 @media (max-width: 640px) {
   .sp-grid {
     grid-template-columns: 1fr;
