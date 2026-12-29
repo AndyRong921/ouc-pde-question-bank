@@ -11,14 +11,15 @@
  * - Dark Mode (preserving pure white A4 paper & blue answers), Cloud Sync, Campus Anonymous Top 20
  */
 
-import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229i';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229i';
-import { makeDefaultHeader, store } from './store.js?v=20261229i';
-import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229i';
-import { generateDirectExamPdfBlob, generatePersonalNotesPdfBlob } from './pdfExporter.js?v=20261229i';
-import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229i';
-import { getCourseNotedQuestions, renderPersonalNotesView } from './personalNotes.js?v=20261229i';
-import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229i';
+import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229j';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229j';
+import { makeDefaultHeader, store } from './store.js?v=20261229j';
+import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229j';
+import { generateDirectExamPdfBlob, generatePersonalNotesPdfBlob } from './pdfExporter.js?v=20261229j';
+import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229j';
+import { getCourseNotedQuestions, renderPersonalNotesView } from './personalNotes.js?v=20261229j';
+import { hasUnreadRelease, LATEST_RELEASE, markLatestReleaseSeen, renderChangelogModalHTML } from './changelog.js?v=20261229j';
+import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229j';
 import {
   clearUnlockedCourseMemory,
   fetchCourseCatalog,
@@ -28,14 +29,14 @@ import {
   getUnlockedCourseFromMemory,
   isValidOucEmail,
   unlockPasswordCourse
-} from './supabaseClient.js?v=20261229i';
+} from './supabaseClient.js?v=20261229j';
 import {
   initAuthUI,
   openPasswordResetModal,
   showAuthChecking,
   showAuthPortal,
   showMainAppShell
-} from './authUI.js?v=20261229i';
+} from './authUI.js?v=20261229j';
 
 const LOCAL_LATEX_URL = 'http://127.0.0.1:8765';
 const PAGE_SIZE = 15;
@@ -3278,14 +3279,41 @@ function bindEvents() {
     }
   });
 
-  // Close generic modals
+  // Version Update Announcement Modal (manual close ONLY — backdrop clicks do NOT dismiss!)
+  const openChangelogModal = ({ force = false } = {}) => {
+    if (!force && !hasUnreadRelease()) return;
+    const modal = document.getElementById('modal-changelog');
+    const titleEl = document.getElementById('changelog-modal-title');
+    const bodyEl = document.getElementById('changelog-modal-body');
+    if (!modal || !bodyEl) return;
+    if (titleEl) titleEl.textContent = LATEST_RELEASE.title;
+    bodyEl.innerHTML = renderChangelogModalHTML();
+    modal.classList.add('open');
+  };
+
+  const closeChangelogModal = () => {
+    markLatestReleaseSeen();
+    document.getElementById('modal-changelog')?.classList.remove('open');
+  };
+
+  document.getElementById('btn-open-changelog')?.addEventListener('click', () => {
+    openChangelogModal({ force: true });
+  });
+  document.getElementById('btn-backup-open-changelog')?.addEventListener('click', () => {
+    document.getElementById('modal-backup')?.classList.remove('open');
+    openChangelogModal({ force: true });
+  });
+  document.getElementById('btn-close-changelog-x')?.addEventListener('click', closeChangelogModal);
+  document.getElementById('btn-ack-changelog')?.addEventListener('click', closeChangelogModal);
+
+  // Close generic modals (modal-course-unlock & modal-changelog require explicit button click)
   document.querySelectorAll('[data-close-modal]').forEach(btn => {
     btn.addEventListener('click', () => {
       document.getElementById(btn.dataset.closeModal).classList.remove('open');
     });
   });
   document.querySelectorAll('.modal-backdrop').forEach(bg => {
-    if (bg.id === 'modal-course-unlock') return;
+    if (bg.id === 'modal-course-unlock' || bg.id === 'modal-changelog') return;
     bg.addEventListener('click', e => {
       if (e.target === bg) bg.classList.remove('open');
     });
@@ -3386,6 +3414,18 @@ async function handleSignedIn(session) {
     bankLoaded = true;
     renderFloatingBasket();
     checkLocalLatexServer();
+
+    // Show mandatory-close update announcement once per new release version
+    if (hasUnreadRelease()) {
+      const modal = document.getElementById('modal-changelog');
+      const titleEl = document.getElementById('changelog-modal-title');
+      const bodyEl = document.getElementById('changelog-modal-body');
+      if (modal && bodyEl) {
+        if (titleEl) titleEl.textContent = LATEST_RELEASE.title;
+        bodyEl.innerHTML = renderChangelogModalHTML();
+        modal.classList.add('open');
+      }
+    }
   } catch (err) {
     console.error('Failed to load protected question bank:', err);
     contentEl.innerHTML = `
