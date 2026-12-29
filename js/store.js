@@ -8,8 +8,8 @@
  *   - Additional courses (e.g. 'bayes_test') store their builder state inside `courseStates[courseId]`
  */
 
-import { toChineseNumber } from './latexGenerator.js?v=20261229m';
-import { fetchCloudStudyState, saveCloudStudyState } from './supabaseClient.js?v=20261229m';
+import { toChineseNumber } from './latexGenerator.js?v=20261229n';
+import { fetchCloudStudyState, saveCloudStudyState } from './supabaseClient.js?v=20261229n';
 
 const STORAGE_PREFIX = 'ouc_pde_qbank_state_v2_';
 const LEGACY_STORAGE_KEY = 'ouc_pde_qbank_state_v1';
@@ -433,20 +433,29 @@ class StudyStore {
     this._save();
   }
 
-  // --- Per-Account Seen Release Version (Cloud + Per-User Local Sync) ---
-  getSeenReleaseVersion() {
-    const cloudVer = this.state?.courseStates?.__meta?.seenReleaseVersion || '';
-    if (cloudVer) return String(cloudVer);
+  // --- Per-Account, Per-Scope Seen Release Versions (global + per courseId, Cloud + Local Sync) ---
+  getSeenReleaseVersion(scope = 'global') {
+    const key = String(scope || 'global').trim() || 'global';
+    const meta = this.state?.courseStates?.__meta || {};
+    const scopedMap = meta.seenReleases && typeof meta.seenReleases === 'object' ? meta.seenReleases : {};
+    if (scopedMap[key]) return String(scopedMap[key]);
+    if (key === 'global' && meta.seenReleaseVersion) return String(meta.seenReleaseVersion);
     if (!this.userId) return '';
     try {
-      return localStorage.getItem(`ouc_pde_seen_release_${this.userId}`) || '';
+      const scopedLocal = localStorage.getItem(`ouc_pde_seen_release_${this.userId}_${key}`);
+      if (scopedLocal) return scopedLocal;
+      if (key === 'global') {
+        return localStorage.getItem(`ouc_pde_seen_release_${this.userId}`) || '';
+      }
+      return '';
     } catch {
       return '';
     }
   }
 
-  setSeenReleaseVersion(version) {
+  setSeenReleaseVersion(version, scope = 'global') {
     const ver = String(version || '').trim();
+    const key = String(scope || 'global').trim() || 'global';
     if (!ver) return;
     if (!this.state.courseStates || typeof this.state.courseStates !== 'object') {
       this.state.courseStates = {};
@@ -454,10 +463,22 @@ class StudyStore {
     if (!this.state.courseStates.__meta || typeof this.state.courseStates.__meta !== 'object') {
       this.state.courseStates.__meta = {};
     }
-    this.state.courseStates.__meta.seenReleaseVersion = ver;
+    if (
+      !this.state.courseStates.__meta.seenReleases ||
+      typeof this.state.courseStates.__meta.seenReleases !== 'object'
+    ) {
+      this.state.courseStates.__meta.seenReleases = {};
+    }
+    this.state.courseStates.__meta.seenReleases[key] = ver;
+    if (key === 'global') {
+      this.state.courseStates.__meta.seenReleaseVersion = ver;
+    }
     if (this.userId) {
       try {
-        localStorage.setItem(`ouc_pde_seen_release_${this.userId}`, ver);
+        localStorage.setItem(`ouc_pde_seen_release_${this.userId}_${key}`, ver);
+        if (key === 'global') {
+          localStorage.setItem(`ouc_pde_seen_release_${this.userId}`, ver);
+        }
       } catch {
         // ignore storage errors
       }

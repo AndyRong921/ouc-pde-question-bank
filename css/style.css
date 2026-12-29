@@ -7071,6 +7071,53 @@ html[data-theme="dark"] .share-meta-preview strong {
   flex-wrap: wrap;
 }
 
+/* Scoped Course vs Shared Global Changelog Blocks */
+.changelog-scope-block + .changelog-scope-block {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px dashed var(--border-med);
+}
+
+.changelog-scope-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+}
+
+.changelog-scope-pill.scope-course {
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+}
+
+.changelog-scope-pill.scope-global {
+  background: #eef2ff;
+  color: #3730a3;
+  border: 1px solid #c7d2fe;
+}
+
+html[data-theme="dark"] .changelog-scope-pill.scope-course {
+  background: #0c2c47;
+  color: #7dd3fc;
+  border-color: #1d4e7a;
+}
+
+html[data-theme="dark"] .changelog-scope-pill.scope-global {
+  background: #1c2252;
+  color: #a5b4fc;
+  border-color: #3730a3;
+}
+
+html[data-theme="green"] .changelog-scope-pill.scope-course {
+  background: #dcf2e5;
+  color: #14533b;
+  border-color: #a7d1b5;
+}
+
 @media (max-width: 640px) {
   .sp-grid {
     grid-template-columns: 1fr;

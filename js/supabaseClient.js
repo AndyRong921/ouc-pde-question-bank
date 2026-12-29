@@ -410,11 +410,28 @@ export async function fetchProtectedQuestionBank({ courseId = 'pde', forceRefres
 }
 
 /**
- * Unlock and load a password-gated course strictly via the server-side `course-gate`
- * Edge Function. Data is held ONLY in volatile JS RAM (`_unlockedCourseMemory`) and
- * never persisted to disk, so refreshing or signing out always re-locks the course.
+ * Fetch the set of password-gated course IDs that the current student has already
+ * permanently unlocked on this account (so they never need to enter the password twice).
  */
-export async function unlockPasswordCourse(courseId, password) {
+export async function fetchMyUnlockedCourseIds() {
+  const sb = getSupabase();
+  const { data, error } = await sb
+    .from('user_course_unlocks')
+    .select('course_id');
+  if (error) {
+    console.warn('Could not load unlocked course list:', error);
+    return new Set();
+  }
+  return new Set((data || []).map(r => r.course_id).filter(Boolean));
+}
+
+/**
+ * Unlock and load a password-gated course strictly via the server-side `course-gate`
+ * Edge Function. Once a student verifies the password once, the server persists their
+ * unlock in `user_course_unlocks` so future visits/logins load automatically with password=''.
+ * Course content itself stays volatile in client JS RAM (never persisted to localStorage/IndexedDB).
+ */
+export async function unlockPasswordCourse(courseId, password = '') {
   const sb = getSupabase();
   const { data: sessionData } = await sb.auth.getSession();
   const accessToken = sessionData?.session?.access_token;
@@ -438,14 +455,19 @@ export async function unlockPasswordCourse(courseId, password) {
 
   const body = await res.json().catch(() => ({}));
   if (!res.ok || !body?.ok) {
-    throw new Error(body?.error || `课程解锁失败（HTTP ${res.status}）`);
+    const err = new Error(body?.error || `课程解锁失败（HTTP ${res.status}）`);
+    if (body?.needsPassword) err.needsPassword = true;
+    throw err;
   }
 
   const record = {
     password: String(password || ''),
+    unlockedPermanently: Boolean(body.unlockedPermanently),
     course: body.course,
     papers: body.papers || [],
     topWrong: body.topWrong || [],
+    notesBundle: body.notesBundle || null,
+    courseChangelog: body.courseChangelog || null,
     version: body.version || null
   };
   _unlockedCourseMemory.set(courseId, record);

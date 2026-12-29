@@ -20,8 +20,8 @@
   </script>
   <!-- Local vendored KaTeX (falls back to jsDelivr CDN automatically if needed) -->
   <link rel="stylesheet" href="./assets/katex/katex.min.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css';">
-  <link rel="stylesheet" href="./css/style.css?v=20261229m">
-  <link rel="stylesheet" href="./css/exam-print.css?v=20261229m">
+  <link rel="stylesheet" href="./css/style.css?v=20261229n">
+  <link rel="stylesheet" href="./css/exam-print.css?v=20261229n">
 </head>
 <body>
   <!-- ================= OUC (@stu.ouc.edu.cn) AUTHENTICATION PORTAL ================= -->
@@ -374,7 +374,7 @@
               <button type="button" class="summary-collapse-all-btn" id="btn-summary-toggle-all" title="一键折叠或展开全部专题">收起全部</button>
             </div>
             <div class="summary-search-wrap">
-              <input type="text" class="search-input" id="summary-search-input" placeholder="搜索边界条件、公式、定理...">
+              <input type="text" class="search-input" id="summary-search-input" placeholder="搜索关键词、公式、定理、算法...">
             </div>
             <div class="summary-filter-pills" id="summary-filter-pills">
               <button type="button" class="summary-pill active" data-summary-group="all">全部</button>
@@ -395,7 +395,7 @@
           <aside class="summary-sidebar notes-sidebar">
             <div class="summary-sidebar-head">
               <div class="summary-sidebar-title">完整笔记章节</div>
-              <a class="summary-collapse-all-btn notes-dl-inline" href="./assets/notes/pde-notes-full.pdf" download="数学物理方程-完整笔记.pdf">导出全部</a>
+              <a class="summary-collapse-all-btn notes-dl-inline" id="btn-notes-download-all-sidebar" href="./assets/notes/pde-notes-full.pdf" download="数学物理方程-完整笔记.pdf">导出全部</a>
             </div>
             <details class="summary-toc-dropdown" id="notes-chapter-dropdown" open>
               <summary class="summary-toc-dropdown-toggle" id="notes-chapter-toggle-label">章节列表（按章预览与导出）▾</summary>
@@ -413,7 +413,7 @@
               <div class="notes-reader-actions">
                 <a class="btn btn-sm btn-primary" id="btn-notes-download-chapter" href="./assets/notes/pde-notes-ch1-wave.pdf" download="数学物理方程-第一章-波动方程.pdf">导出本章 PDF</a>
                 <a class="btn btn-sm" id="btn-notes-open-tab" href="./assets/notes/pde-notes-ch1-wave.pdf" target="_blank" rel="noopener">新窗口阅读</a>
-                <a class="btn btn-sm btn-blue" href="./assets/notes/pde-notes-full.pdf" download="数学物理方程-完整笔记.pdf">导出完整版</a>
+                <a class="btn btn-sm btn-blue" id="btn-notes-download-all-header" href="./assets/notes/pde-notes-full.pdf" download="数学物理方程-完整笔记.pdf">导出完整版</a>
               </div>
             </div>
             <div class="notes-mobile-hint">
@@ -737,7 +737,7 @@
       </div>
       <div class="modal-body">
         <p style="margin-top:0;font-size:13px;color:var(--text-secondary);line-height:1.65;">
-          该课程题库当前处于小范围测试阶段，请输入指定访问密码后进入。为保障内容安全，解锁状态<strong>仅本次打开页面有效</strong>，刷新或退出后需重新输入密码。
+          该课程题库当前处于受控访问阶段，首次进入请输入指定访问密码。验证通过后将自动绑定至你的海大账号，<strong>后续刷新页面或再次登录无需再输入第二次密码</strong>。
         </p>
         <form id="form-course-unlock">
           <div class="auth-form-group">
@@ -874,7 +874,7 @@
       </div>
       <div class="modal-body" id="changelog-modal-body"></div>
       <div class="modal-footer changelog-footer">
-        <span class="changelog-footer-tip">每个账号本版本仅弹出一次，关闭后多设备不再重复提醒</span>
+        <span class="changelog-footer-tip">每个账号本课程 / 共同更新各仅弹出一次，关闭后多设备不再重复提醒</span>
         <button type="button" class="btn btn-primary" id="btn-ack-changelog">我知道了，关闭公告</button>
       </div>
     </div>
@@ -892,6 +892,6 @@
   <!-- Local vendored KaTeX + Supabase JS SDK (with CDN fallback) -->
   <script src="./assets/katex/katex.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js';document.head.appendChild(s);"></script>
   <script src="./assets/supabase/supabase.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js';document.head.appendChild(s);"></script>
-  <script type="module" src="./js/app.js?v=20261229m"></script>
+  <script type="module" src="./js/app.js?v=20261229n"></script>
 </body>
 </html>

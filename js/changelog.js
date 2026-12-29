@@ -1,86 +1,149 @@
 /**
- * Release Changelog & Forced-Read Announcement Data (版本更新公告弹窗)
+ * Scoped Release Changelog & Forced-Read Announcement Engine (分题库独立更新公告 + 全站共同更新)
  *
- * 每次上线新功能时，只需：
- * 1. 将旧的 LATEST_RELEASE 移入 CHANGELOG_HISTORY 顶部；
- * 2. 递增 LATEST_RELEASE.version（如 '2026.12.30-r1'）并更新 highlights。
- * 每个账户在首次进入新版本时会自动弹出一次公告，手动点击关闭后云端记录已读，多设备不再重复弹出。
+ * 规则：
+ * 1. GLOBAL_RELEASE（共同更新）：所有课程题库都会提醒，每个账号手动关闭一次后全站不再重复弹出。
+ * 2. 题库专属更新：
+ *    - 公开课程（如 pde）维护在 COURSE_RELEASES[courseId] 中，仅在对应题库内提醒，绝不串台；
+ *    - 密码受保护课程的专属更新由服务端按课程返回（remoteCourseChangelog），同样仅在该题库内提醒。
  */
 
-import { escapeHtml } from './mathRenderer.js?v=20261229m';
+import { escapeHtml } from './mathRenderer.js?v=20261229n';
 
-export const LATEST_RELEASE = {
+export const GLOBAL_RELEASE = {
   version: '2026.12.29-r4',
   date: '2026-12-29',
-  title: '平台功能更新公告',
-  subtitle: '全新「用户中心」、8 级「刷题境界等级」、「动态刷题排行榜」与「共享试卷库」已全面上线，你的错题本、掌握进度与个人笔记均完整保留：',
+  title: '全站共同更新',
+  subtitle: '以下平台级新功能适用于所有课程题库（各题库排行榜与共享试卷库相互独立）：',
   highlights: [
     {
       tag: '用户中心',
       title: '新增「用户中心」与 8 级「刷题境界」称号（100% 解锁「大道至简」）',
-      desc: '点击右上角昵称按钮即可进入用户中心：默认分配「小七仔」专属编号昵称并支持自定义修改，支持在用户中心查看当前课程进度与排名、导出备份或退出登录；按已掌握进度实时解锁「一窍不通 → 初窥门径 → 略知一二 → 小有成就 → 渐入佳境 → 融会贯通 → 胸有成竹 → 大道至简（100%）」8 级称号。'
+      desc: '点击右上角昵称即可进入用户中心：默认分配「小七仔」专属编号昵称并支持自定义修改，支持查看本课进度、在线时长与排名、导出备份或退出登录；按已掌握进度实时解锁 8 级称号（一窍不通 → … → 胸有成竹 → 100% 大道至简）。'
     },
     {
-      tag: '排行榜',
-      title: '「知识点 & 榜单」新增双维度动态「刷题排行榜」（进度榜 + 在线时长榜）',
-      desc: '各课程独立排行、互不相通，支持按「已完成（已掌握）题数」与「累计在线学习时长」一键切换动态排序，直观查看全校刷题进度、在线时长、境界称号与自己的实时名次，榜单严格隐藏邮箱地址、仅显示同学昵称。'
+      tag: '双榜排行',
+      title: '「知识点 & 榜单」新增各课程独立「刷题排行榜」（进度榜 + 在线时长榜）',
+      desc: '各题库独立排行、互不相通，支持按「已完成（已掌握）题数」与「本课在线学习时长」一键切换动态排序，榜单严格隐藏邮箱地址、仅显示同学昵称。'
     },
     {
       tag: '共享试卷库',
       title: '「一键组卷」新增「共享本卷」开关与各课程独立「共享试卷库」',
-      desc: '组卷界面新增「是否共享」按钮，下载导出自组试卷时会提醒确认是否共享；选择共享后将自动加入当前课程的独立「共享试卷库」（各课程互不相通），署名共享者昵称并实时记录下载量与点赞量，仅发布者本人与管理员可删除。'
+      desc: '导出下载自组试卷时可选择共享至当前课程的独立共享试卷库，署名共享者昵称并实时统计下载量与点赞量，支持一键载入预览或直下 PDF，仅发布者本人与管理员可删除。'
     },
     {
-      tag: '个人笔记',
-      title: '「笔记与总结」新增「个人笔记」汇总与双排版专属 PDF 直出',
-      desc: '每道题下方均可独立记录纯文字与 $...$ 公式笔记，汇总后支持按「题目在上，笔记在下」或「仅导出笔记」两种排版一键直接下载高清 A4 PDF。'
-    },
-    {
-      tag: '护眼 & 导图',
-      title: '新增「浅绿护眼模式」、交互式思维导图与全站 PDF 点击直接下载',
-      desc: '右上角支持「浅色 → 护眼绿 → 深色」三档配色循环切换；「知识点考频图谱」升级为可点击发散思维导图；所有 PDF 均改为点击直接下载浏览器。'
+      tag: '笔记 & 护眼',
+      title: '新增「个人笔记」双排版 PDF 直出、「浅绿护眼模式」与交互式思维导图',
+      desc: '每题支持纯文字与 $...$ 公式笔记汇总导出专属 PDF；右上角支持「浅色 → 护眼绿 → 深色」三档配色切换；所有 PDF 点击直接下载浏览器，不再跳转打印窗口。'
     }
   ]
 };
 
-export const CHANGELOG_HISTORY = [
-  {
-    version: '2026.12.29-r3',
-    date: '2026-12-29',
-    items: [
-      '上线《数学物理方程》三线表知识点总结与按章切割完整笔记 PDF 阅读导出。',
-      '全站 PDF 改为点击直接下载，修正「仅看未标记」筛选并增加无效/退信邮箱实时拦截提醒。'
-    ]
-  },
+export const GLOBAL_HISTORY = [
   {
     version: '2026.12.28',
     date: '2026-12-28',
     items: [
       '新增随屏幕上下滑动可拖动的悬浮「试题篮」，随时查看与移出已选题目。',
-      '新增纯学号邮箱注册拦截提醒（按海大网信中心规定提示使用别名邮箱）。',
-      '新增左上角多课程切换底座，并收录《数学物理方程》2024 秋季 A 卷与课堂笔记风格解析对齐。'
+      '新增纯学号邮箱注册拦截提醒（按海大网信中心规定提示使用别名邮箱）与无效/退信邮箱实时提醒。'
     ]
   },
   {
     version: '2026.12.27',
     date: '2026-12-27',
     items: [
-      '上线深色护眼模式、全校匿名高频错题榜 Top 20 与题库本地版本号缓存秒开。',
+      '上线深色护眼模式、各课程匿名高频错题榜 Top 20 与题库本地版本号缓存秒开。',
       '支持手机端自适应底部导航与滑动筛选抽屉，支持勾选「保持登录状态」。'
     ]
   }
 ];
 
-export function hasUnreadReleaseForAccount(store) {
-  return store.getSeenReleaseVersion() !== LATEST_RELEASE.version;
+// Public open-course-specific changelogs ONLY (protected courses load their own changelog from server)
+export const COURSE_RELEASES = {
+  pde: {
+    latest: {
+      version: '2026.12.29-r4',
+      date: '2026-12-29',
+      title: '《数学物理方程》题库专属更新',
+      subtitle: '仅针对《数学物理方程》题库的内容与讲义更新（不影响其他课程）：',
+      highlights: [
+        {
+          tag: '讲义与总结',
+          title: '上线《数学物理方程》三线表知识点总结与按章切割完整笔记 PDF',
+          desc: '覆盖波动方程、热传导方程、调和方程与 PDE 分类四大章节，内置四类边界条件三线对照表、核心公式链与一键跳转刷对应历年真题，支持单章与完整版 PDF 直接导出。'
+        },
+        {
+          tag: '真题对齐',
+          title: '收录 2007–2024 共 30 套真题（402 道）并对齐课堂笔记解题风格',
+          desc: '已增补 2024 秋季 A 卷真题，并全面参照授课笔记统一符号体系、边界条件写法与精简规范推导。'
+        }
+      ]
+    },
+    history: []
+  }
+};
+
+export function resolveCourseChangelog(courseId, remoteCourseChangelog = null) {
+  const cid = String(courseId || 'pde').trim() || 'pde';
+  const courseSpec =
+    remoteCourseChangelog && typeof remoteCourseChangelog === 'object' && remoteCourseChangelog.latest
+      ? remoteCourseChangelog
+      : (COURSE_RELEASES[cid] || null);
+  return {
+    courseId: cid,
+    globalLatest: GLOBAL_RELEASE,
+    courseLatest: courseSpec?.latest || null,
+    courseHistory: Array.isArray(courseSpec?.history) ? courseSpec.history : [],
+    globalHistory: GLOBAL_HISTORY
+  };
 }
 
-export function markLatestReleaseSeenForAccount(store) {
-  store.setSeenReleaseVersion(LATEST_RELEASE.version);
+export function getUnreadReleaseStatus(store, courseId, remoteCourseChangelog = null) {
+  const resolved = resolveCourseChangelog(courseId, remoteCourseChangelog);
+  const seenGlobal = store.getSeenReleaseVersion('global');
+  const seenCourse = store.getSeenReleaseVersion(resolved.courseId);
+
+  const unreadGlobal = Boolean(
+    resolved.globalLatest?.version && seenGlobal !== resolved.globalLatest.version
+  );
+
+  // Backward-compatibility: legacy users who already closed global 2026.12.29-r4 already saw PDE's 2026.12.29-r4 notes
+  let unreadCourse = false;
+  if (resolved.courseLatest?.version) {
+    if (seenCourse === resolved.courseLatest.version) {
+      unreadCourse = false;
+    } else if (
+      resolved.courseId === 'pde' &&
+      resolved.courseLatest.version === '2026.12.29-r4' &&
+      seenGlobal === '2026.12.29-r4'
+    ) {
+      unreadCourse = false;
+    } else {
+      unreadCourse = true;
+    }
+  }
+
+  return {
+    ...resolved,
+    unreadGlobal,
+    unreadCourse,
+    hasUnread: unreadGlobal || unreadCourse
+  };
 }
 
-export function renderChangelogModalHTML() {
-  const itemsHtml = LATEST_RELEASE.highlights
+export function markCourseReleasesSeen(store, courseId, remoteCourseChangelog = null) {
+  const resolved = resolveCourseChangelog(courseId, remoteCourseChangelog);
+  if (resolved.globalLatest?.version) {
+    store.setSeenReleaseVersion(resolved.globalLatest.version, 'global');
+  }
+  if (resolved.courseLatest?.version) {
+    store.setSeenReleaseVersion(resolved.courseLatest.version, resolved.courseId);
+  }
+}
+
+function renderReleaseSectionHTML(release, scopeBadgeText, scopeToneClass) {
+  if (!release || !Array.isArray(release.highlights) || !release.highlights.length) return '';
+  const itemsHtml = release.highlights
     .map(
       item => `
         <li class="changelog-item">
@@ -94,33 +157,79 @@ export function renderChangelogModalHTML() {
     )
     .join('');
 
-  const historyHtml = CHANGELOG_HISTORY.length
+  return `
+    <div class="changelog-scope-block ${scopeToneClass}">
+      <div class="changelog-meta-row">
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+          <span class="changelog-scope-pill ${scopeToneClass}">${escapeHtml(scopeBadgeText)}</span>
+          <span class="changelog-ver-pill">版本 ${escapeHtml(release.version)}</span>
+        </div>
+        <span class="changelog-date">更新日期：${escapeHtml(release.date || '')}</span>
+      </div>
+      ${release.subtitle ? `<p class="changelog-intro">${escapeHtml(release.subtitle)}</p>` : ''}
+      <ul class="changelog-list">${itemsHtml}</ul>
+    </div>
+  `;
+}
+
+export function renderScopedChangelogModalHTML({
+  courseId,
+  courseName,
+  remoteCourseChangelog = null,
+  status = null,
+  onlyUnread = false
+}) {
+  const resolved = resolveCourseChangelog(courseId, remoteCourseChangelog);
+  const showCourse = resolved.courseLatest && (!onlyUnread || status?.unreadCourse);
+  const showGlobal = resolved.globalLatest && (!onlyUnread || status?.unreadGlobal);
+
+  const blocks = [];
+  if (showCourse) {
+    blocks.push(
+      renderReleaseSectionHTML(
+        resolved.courseLatest,
+        `本课程专属 · ${courseName || resolved.courseId}`,
+        'scope-course'
+      )
+    );
+  }
+  if (showGlobal) {
+    blocks.push(
+      renderReleaseSectionHTML(resolved.globalLatest, '全站共同更新', 'scope-global')
+    );
+  }
+  if (!blocks.length && resolved.globalLatest) {
+    blocks.push(
+      renderReleaseSectionHTML(resolved.globalLatest, '全站共同更新', 'scope-global')
+    );
+  }
+
+  const combinedHistory = [
+    ...resolved.courseHistory.map(h => ({ ...h, scopeLabel: `${courseName || resolved.courseId}专属` })),
+    ...resolved.globalHistory.map(h => ({ ...h, scopeLabel: '全站共同' }))
+  ];
+
+  const historyHtml = combinedHistory.length
     ? `
       <details class="changelog-history">
-        <summary>查看历史更新记录（${CHANGELOG_HISTORY.length} 个早期版本）▾</summary>
+        <summary>查看本课程与全站历史更新记录（${combinedHistory.length} 条）▾</summary>
         <div class="changelog-history-body">
-          ${CHANGELOG_HISTORY.map(
-            rel => `
-              <div class="changelog-hist-block">
-                <div class="changelog-hist-ver">${escapeHtml(rel.version)} · ${escapeHtml(rel.date)}</div>
-                <ul>
-                  ${rel.items.map(txt => `<li>${escapeHtml(txt)}</li>`).join('')}
-                </ul>
-              </div>
-            `
-          ).join('')}
+          ${combinedHistory
+            .map(
+              rel => `
+                <div class="changelog-hist-block">
+                  <div class="changelog-hist-ver">[${escapeHtml(rel.scopeLabel)}] ${escapeHtml(rel.version)} · ${escapeHtml(rel.date)}</div>
+                  <ul>
+                    ${(rel.items || []).map(txt => `<li>${escapeHtml(txt)}</li>`).join('')}
+                  </ul>
+                </div>
+              `
+            )
+            .join('')}
         </div>
       </details>
     `
     : '';
 
-  return `
-    <div class="changelog-meta-row">
-      <span class="changelog-ver-pill">版本 ${escapeHtml(LATEST_RELEASE.version)}</span>
-      <span class="changelog-date">更新日期：${escapeHtml(LATEST_RELEASE.date)}</span>
-    </div>
-    <p class="changelog-intro">${escapeHtml(LATEST_RELEASE.subtitle)}</p>
-    <ul class="changelog-list">${itemsHtml}</ul>
-    ${historyHtml}
-  `;
+  return `${blocks.join('')}${historyHtml}`;
 }

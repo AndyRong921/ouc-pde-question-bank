@@ -16,7 +16,7 @@
  *    Displays Root -> all Chapters -> all Leaves in a 3-tier left-to-right tree.
  */
 
-import { escapeHtml } from './mathRenderer.js?v=20261229m';
+import { escapeHtml } from './mathRenderer.js?v=20261229n';
 
 const BRANCH_PALETTES = [
   { key: 'navy', stroke: '#1d4ed8', greenStroke: '#155e42', soft: '#eff6ff', border: '#93c5fd', darkStroke: '#60a5fa', darkSoft: '#172554', darkBorder: '#1e40af' },
@@ -275,9 +275,9 @@ export function renderKnowledgeMindMap(containerEl, opts) {
   const totalPct = totalQ ? Math.round((totalMastered / totalQ) * 100) : 0;
   const totalKPs = chapters.reduce((s, c) => s + c.kps.length, 0);
 
-  // Map KP name -> matching summary sections (only when viewing PDE or matching course)
+  // Map KP name -> matching summary sections for whichever course has a notes summary bundle
   const kpToSummaryMap = new Map();
-  if (course?.course_id === 'pde' && Array.isArray(summarySections)) {
+  if (Array.isArray(summarySections) && summarySections.length) {
     summarySections.forEach(sec => {
       (sec.relatedKPs || []).forEach(kpName => {
         if (!kpToSummaryMap.has(kpName)) kpToSummaryMap.set(kpName, []);

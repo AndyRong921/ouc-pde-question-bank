@@ -11,25 +11,25 @@
  * - Dark Mode (preserving pure white A4 paper & blue answers), Cloud Sync, Campus Anonymous Top 20
  */
 
-import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229m';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229m';
-import { makeDefaultHeader, store } from './store.js?v=20261229m';
-import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229m';
-import { generateDirectExamPdfBlob, generatePersonalNotesPdfBlob } from './pdfExporter.js?v=20261229m';
-import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229m';
-import { getCourseNotedQuestions, renderPersonalNotesView } from './personalNotes.js?v=20261229m';
-import { getMasteryRank, MASTERY_RANKS } from './masteryRanks.js?v=20261229m';
+import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229n';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229n';
+import { makeDefaultHeader, store } from './store.js?v=20261229n';
+import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229n';
+import { generateDirectExamPdfBlob, generatePersonalNotesPdfBlob } from './pdfExporter.js?v=20261229n';
+import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229n';
+import { getCourseNotedQuestions, renderPersonalNotesView } from './personalNotes.js?v=20261229n';
+import { getMasteryRank, MASTERY_RANKS } from './masteryRanks.js?v=20261229n';
 import {
-  hasUnreadReleaseForAccount,
-  LATEST_RELEASE,
-  markLatestReleaseSeenForAccount,
-  renderChangelogModalHTML
-} from './changelog.js?v=20261229m';
-import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229m';
+  getUnreadReleaseStatus,
+  markCourseReleasesSeen,
+  renderScopedChangelogModalHTML
+} from './changelog.js?v=20261229n';
+import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229n';
 import {
   clearUnlockedCourseMemory,
   deleteSharedPaper,
   fetchCourseCatalog,
+  fetchMyUnlockedCourseIds,
   fetchMyUserProfile,
   fetchProtectedQuestionBank,
   fetchSharedPapers,
@@ -44,14 +44,14 @@ import {
   toggleSharedPaperLike,
   unlockPasswordCourse,
   updateMyNickname
-} from './supabaseClient.js?v=20261229m';
+} from './supabaseClient.js?v=20261229n';
 import {
   initAuthUI,
   openPasswordResetModal,
   showAuthChecking,
   showAuthPortal,
   showMainAppShell
-} from './authUI.js?v=20261229m';
+} from './authUI.js?v=20261229n';
 
 const LOCAL_LATEX_URL = 'http://127.0.0.1:8765';
 const PAGE_SIZE = 15;
@@ -70,6 +70,7 @@ let ACTIVE_COURSE = {
   default_type_quotas: { '简答题': 3, '解答题': 5, '计算题': 2, '证明题': 2, '综合题': 2 }
 };
 let PENDING_UNLOCK_COURSE = null;
+let PERMANENTLY_UNLOCKED_COURSES = new Set();
 
 let ALL_PAPERS = [];
 let ALL_QUESTIONS = [];
@@ -378,6 +379,60 @@ async function checkLocalLatexServer() {
   }
 }
 
+// ---- Course Notes Bundle & Scoped Changelog Helpers ----
+function getActiveCourseNotesBundle() {
+  const cid = ACTIVE_COURSE?.course_id || 'pde';
+  if (cid === PDE_NOTES_META.courseId) {
+    return {
+      meta: PDE_NOTES_META,
+      sections: PDE_NOTES_SECTIONS,
+      pdfChapters: PDE_NOTES_PDF_CHAPTERS
+    };
+  }
+  const mem = getUnlockedCourseFromMemory(cid);
+  if (mem?.notesBundle && (mem.notesBundle.sections?.length || mem.notesBundle.pdfChapters?.length)) {
+    return mem.notesBundle;
+  }
+  return null;
+}
+
+function getActiveCourseRemoteChangelog() {
+  const cid = ACTIVE_COURSE?.course_id || 'pde';
+  const mem = getUnlockedCourseFromMemory(cid);
+  return mem?.courseChangelog || null;
+}
+
+function openScopedChangelogModal({ force = false } = {}) {
+  const cid = ACTIVE_COURSE?.course_id || 'pde';
+  const cName = ACTIVE_COURSE?.name || '当前课程';
+  const remoteChangelog = getActiveCourseRemoteChangelog();
+  const status = getUnreadReleaseStatus(store, cid, remoteChangelog);
+  if (!force && !status.hasUnread) return;
+
+  const modal = document.getElementById('modal-changelog');
+  const titleEl = document.getElementById('changelog-modal-title');
+  const bodyEl = document.getElementById('changelog-modal-body');
+  if (!modal || !bodyEl) return;
+
+  if (titleEl) {
+    if (!force && status.unreadCourse && !status.unreadGlobal) {
+      titleEl.textContent = `${cName} · 题库更新公告`;
+    } else if (!force && status.unreadGlobal && !status.unreadCourse) {
+      titleEl.textContent = '平台共同更新公告';
+    } else {
+      titleEl.textContent = `${cName} · 更新公告`;
+    }
+  }
+  bodyEl.innerHTML = renderScopedChangelogModalHTML({
+    courseId: cid,
+    courseName: cName,
+    remoteCourseChangelog: remoteChangelog,
+    status,
+    onlyUnread: !force
+  });
+  modal.classList.add('open');
+}
+
 // ---- Course Switcher & Indexing ----
 function renderCourseSwitcher() {
   const sel = document.getElementById('course-switcher');
@@ -386,9 +441,11 @@ function renderCourseSwitcher() {
   if (!sel) return;
 
   sel.innerHTML = COURSE_CATALOG.map(c => {
-    const locked = c.requires_password && !getUnlockedCourseFromMemory(c.course_id);
-    const unlocked = c.requires_password && Boolean(getUnlockedCourseFromMemory(c.course_id));
-    const suffix = locked ? '（需密码）' : (unlocked ? '（已解锁）' : '');
+    const isUnlocked =
+      !c.requires_password ||
+      PERMANENTLY_UNLOCKED_COURSES.has(c.course_id) ||
+      Boolean(getUnlockedCourseFromMemory(c.course_id));
+    const suffix = c.requires_password ? (isUnlocked ? '（已解锁）' : '（需密码）') : '';
     return `<option value="${escapeHtml(c.course_id)}">${escapeHtml(c.name)}${suffix}</option>`;
   }).join('');
 
@@ -526,8 +583,22 @@ async function activateCourse(courseMeta, { preloadedRecord = null, forceRefresh
   personalNotesState.deselectedIds.clear();
   revealedIds.clear();
   openNoteIds.clear();
-  if (ACTIVE_COURSE?.course_id !== PDE_NOTES_META.courseId && summarySubTab !== 'personal') {
+  const activeNotesBundle = getActiveCourseNotesBundle();
+  if (!activeNotesBundle && summarySubTab !== 'personal') {
     summarySubTab = 'personal';
+  }
+  activeNotesChapterId = activeNotesBundle?.pdfChapters?.[0]?.id || 'ch1';
+  summarySearchQuery = '';
+  summaryFilterGroup = 'all';
+  const sumSearchInp = document.getElementById('summary-search-input');
+  if (sumSearchInp) sumSearchInp.value = '';
+  document.querySelectorAll('#summary-filter-pills .summary-pill').forEach(p => {
+    p.classList.toggle('active', p.dataset.summaryGroup === 'all');
+  });
+  const notesFrame = document.getElementById('notes-pdf-iframe');
+  if (notesFrame) {
+    notesFrame.dataset.loadedSrc = '';
+    notesFrame.src = 'about:blank';
   }
   cardLangOverrides.clear();
   currentPage = 1;
@@ -566,17 +637,20 @@ async function activateCourse(courseMeta, { preloadedRecord = null, forceRefresh
   syncBuilderConfigInputs();
   renderSmartKPCheckboxes();
 
-  // Refresh sync pill tooltip to reflect IndexedDB cache vs RAM-only protected course
+  // Refresh sync pill tooltip to reflect IndexedDB cache vs cloud-authorized protected course
   const pill = document.getElementById('cloud-sync-pill');
   if (pill && !pill.classList.contains('syncing') && !pill.classList.contains('error')) {
     pill.title = courseMeta.requires_password
-      ? '个人进度已云端同步 · 受保护内测课程仅内存加载（刷新需重输密码）'
+      ? '个人进度已云端同步 · 授权状态已绑定海大账号（后续登录免密直达）'
       : (bankFromCache
         ? '个人进度已云端同步 · 题库命中本地版本缓存（秒开省流量）'
         : '错题库、笔记与历史模拟试卷已同步至你的海大邮箱账号');
   }
 
   switchTab(activeTab);
+
+  // Per-course scoped update announcement: shows ONLY unread updates for THIS course + unread shared global updates!
+  openScopedChangelogModal({ force: false });
 }
 
 function openCourseUnlockModal(courseMeta) {
@@ -1103,8 +1177,9 @@ function initFloatingBasketEvents() {
   });
 }
 
-// ---- VIEW 2.5: PDE Lecture Notes & Knowledge Summary (笔记与总结) ----
-function renderNotesPdfView() {
+// ---- VIEW 2.5: Multi-Course Lecture Notes & Knowledge Summary (笔记与总结) ----
+function renderNotesPdfView(bundle) {
+  const chapters = bundle?.pdfChapters || [];
   const listEl = document.getElementById('notes-chapter-list');
   const dropdownEl = document.getElementById('notes-chapter-dropdown');
   const toggleLabelEl = document.getElementById('notes-chapter-toggle-label');
@@ -1114,10 +1189,24 @@ function renderNotesPdfView() {
   const dlBtn = document.getElementById('btn-notes-download-chapter');
   const openBtn = document.getElementById('btn-notes-open-tab');
   const iframeEl = document.getElementById('notes-pdf-iframe');
+  const dlAllSidebar = document.getElementById('btn-notes-download-all-sidebar');
+  const dlAllHeader = document.getElementById('btn-notes-download-all-header');
 
-  const activeCh =
-    PDE_NOTES_PDF_CHAPTERS.find(c => c.id === activeNotesChapterId) || PDE_NOTES_PDF_CHAPTERS[0];
+  const activeCh = chapters.find(c => c.id === activeNotesChapterId) || chapters[0];
+  const fullCh = chapters.find(c => c.isFull) || chapters[chapters.length - 1];
   if (!activeCh) return;
+
+  if (fullCh) {
+    const fullHref = fullCh.downloadUrl || fullCh.file;
+    if (dlAllSidebar) {
+      dlAllSidebar.href = fullHref;
+      dlAllSidebar.setAttribute('download', fullCh.downloadName || '完整笔记.pdf');
+    }
+    if (dlAllHeader) {
+      dlAllHeader.href = fullHref;
+      dlAllHeader.setAttribute('download', fullCh.downloadName || '完整笔记.pdf');
+    }
+  }
 
   if (toggleLabelEl) {
     toggleLabelEl.textContent = `当前阅读：${activeCh.title} ▾`;
@@ -1127,15 +1216,16 @@ function renderNotesPdfView() {
   }
 
   if (listEl) {
-    listEl.innerHTML = PDE_NOTES_PDF_CHAPTERS.map(ch => {
+    listEl.innerHTML = chapters.map(ch => {
       const isAct = ch.id === activeCh.id;
+      const dlHref = ch.downloadUrl || ch.file;
       return `
         <div class="notes-chapter-row ${isAct ? 'active' : ''} ${ch.isFull ? 'is-full' : ''}">
           <button type="button" class="notes-chapter-pick" data-notes-ch="${escapeHtml(ch.id)}">
             <span class="notes-chapter-title">${escapeHtml(ch.title)}</span>
             <span class="notes-chapter-sub">${escapeHtml(ch.subtitle)}</span>
           </button>
-          <a class="notes-chapter-dl" href="${escapeHtml(ch.file)}" download="${escapeHtml(ch.downloadName)}" title="导出 ${escapeHtml(ch.title)} PDF">导出</a>
+          <a class="notes-chapter-dl" href="${escapeHtml(dlHref)}" download="${escapeHtml(ch.downloadName)}" title="导出 ${escapeHtml(ch.title)} PDF">导出</a>
         </div>
       `;
     }).join('');
@@ -1145,7 +1235,7 @@ function renderNotesPdfView() {
   if (titleEl) titleEl.textContent = activeCh.title;
   if (subEl) subEl.textContent = activeCh.subtitle;
   if (dlBtn) {
-    dlBtn.href = activeCh.file;
+    dlBtn.href = activeCh.downloadUrl || activeCh.file;
     dlBtn.setAttribute('download', activeCh.downloadName);
     dlBtn.textContent = activeCh.isFull ? '导出完整版 PDF' : '导出本章 PDF';
   }
@@ -1153,7 +1243,7 @@ function renderNotesPdfView() {
     openBtn.href = activeCh.file;
   }
   if (iframeEl) {
-    const desiredSrc = `${activeCh.file}#view=FitH`;
+    const desiredSrc = activeCh.file ? `${activeCh.file}#view=FitH` : 'about:blank';
     if (iframeEl.dataset.loadedSrc !== desiredSrc) {
       iframeEl.dataset.loadedSrc = desiredSrc;
       iframeEl.src = desiredSrc;
@@ -1165,6 +1255,7 @@ function renderNotesPdfView() {
 function renderSummaryView() {
   const modeBarEl = document.getElementById('summary-mode-bar');
   const modeActionsEl = document.getElementById('summary-mode-actions');
+  const fullTopBtn = document.getElementById('btn-download-full-notes-top');
   const emptyEl = document.getElementById('summary-course-empty');
   const knowledgePaneEl = document.getElementById('summary-knowledge-pane');
   const notesPaneEl = document.getElementById('summary-notes-pane');
@@ -1174,7 +1265,9 @@ function renderSummaryView() {
   const mainEl = document.getElementById('summary-main');
   if (!tocEl || !mainEl) return;
 
-  const isPde = ACTIVE_COURSE?.course_id === PDE_NOTES_META.courseId;
+  const bundle = getActiveCourseNotesBundle();
+  const hasNotesBundle = Boolean(bundle && (bundle.sections?.length || bundle.pdfChapters?.length));
+  const fullChapter = bundle?.pdfChapters?.find(c => c.isFull) || bundle?.pdfChapters?.[bundle.pdfChapters.length - 1] || null;
   modeBarEl?.classList.remove('hidden');
 
   const badgeEl = document.getElementById('badge-personal-notes');
@@ -1186,9 +1279,14 @@ function renderSummaryView() {
     btn.classList.toggle('active', btn.dataset.summarySubtab === summarySubTab);
   });
 
-  // Top-right full lecture notes PDF download shortcut only relevant on PDE summary/notes subtabs
+  if (fullTopBtn && fullChapter) {
+    fullTopBtn.href = fullChapter.downloadUrl || fullChapter.file;
+    fullTopBtn.setAttribute('download', fullChapter.downloadName || `${ACTIVE_COURSE?.name || '课程'}-完整笔记.pdf`);
+  }
+
+  // Top-right full lecture notes PDF download shortcut when active course has a full notes PDF
   if (modeActionsEl) {
-    modeActionsEl.classList.toggle('hidden', !isPde || summarySubTab === 'personal');
+    modeActionsEl.classList.toggle('hidden', !fullChapter || summarySubTab === 'personal');
   }
 
   // Personal Notes subtab works across ALL courses!
@@ -1210,7 +1308,7 @@ function renderSummaryView() {
 
   personalPaneEl?.classList.add('hidden');
 
-  if (!isPde) {
+  if (!hasNotesBundle) {
     knowledgePaneEl?.classList.add('hidden');
     notesPaneEl?.classList.add('hidden');
     if (emptyEl) {
@@ -1234,7 +1332,7 @@ function renderSummaryView() {
   if (summarySubTab === 'notes') {
     knowledgePaneEl?.classList.add('hidden');
     notesPaneEl?.classList.remove('hidden');
-    renderNotesPdfView();
+    renderNotesPdfView(bundle);
     return;
   }
 
@@ -1242,7 +1340,7 @@ function renderSummaryView() {
   knowledgePaneEl?.classList.remove('hidden');
   if (sidebarEl) sidebarEl.classList.remove('hidden');
 
-  // Count live PDE questions per KP for clickable "刷对应历年真题" buttons
+  // Count live course questions per KP for clickable "刷对应历年真题" buttons
   const kpCountMap = new Map();
   ALL_QUESTIONS.forEach(q => {
     (q.knowledge_points || []).forEach(kp => {
@@ -1250,8 +1348,15 @@ function renderSummaryView() {
     });
   });
 
+  const sectionsList = bundle.sections || [];
+  const metaInfo = bundle.meta || {
+    badge: '核心公式 · 速查',
+    title: `《${ACTIVE_COURSE?.name || ''}》知识点总结`,
+    subtitle: '横向三线对照表 · 分章核心公式速查'
+  };
+
   const kw = summarySearchQuery.trim().toLowerCase();
-  const filtered = PDE_NOTES_SECTIONS.filter(sec => {
+  const filtered = sectionsList.filter(sec => {
     if (summaryFilterGroup !== 'all' && sec.group !== summaryFilterGroup) return false;
     if (!kw) return true;
     const blob = [
@@ -1306,16 +1411,16 @@ function renderSummaryView() {
   // Render Main Content
   const heroHtml = `
     <div class="summary-hero">
-      <span class="summary-hero-badge">${escapeHtml(PDE_NOTES_META.badge)}</span>
-      <h2>${escapeHtml(PDE_NOTES_META.title)}</h2>
-      <p>${escapeHtml(PDE_NOTES_META.subtitle)}</p>
+      <span class="summary-hero-badge">${escapeHtml(metaInfo.badge || '核心公式 · 速查')}</span>
+      <h2>${escapeHtml(metaInfo.title || '')}</h2>
+      <p>${escapeHtml(metaInfo.subtitle || '')}</p>
     </div>
   `;
 
   if (!filtered.length) {
     mainEl.innerHTML =
       heroHtml +
-      `<div class="empty-state"><h3>未找到包含「${escapeHtml(summarySearchQuery)}」的知识点</h3><p>试试搜索“特征方程”“达朗贝尔”“傅里叶”“格林”“极值原理”“Hopf”或清空关键词查看全部。</p></div>`;
+      `<div class="empty-state"><h3>未找到包含「${escapeHtml(summarySearchQuery)}」的知识点</h3><p>试试更换关键词或清空搜索框查看本课程全部知识点总结。</p></div>`;
     return;
   }
 
@@ -1424,7 +1529,8 @@ function initSummaryEvents() {
     if (notesDropdown && window.innerWidth <= 960) {
       notesDropdown.open = false;
     }
-    renderNotesPdfView();
+    const bundle = getActiveCourseNotesBundle();
+    if (bundle) renderNotesPdfView(bundle);
   });
 
   toggleAllBtn?.addEventListener('click', () => {
@@ -2312,7 +2418,7 @@ function renderKnowledgeSection() {
         allQuestions: ALL_QUESTIONS,
         store,
         smartSelectedKPs,
-        summarySections: PDE_NOTES_SECTIONS,
+        summarySections: getActiveCourseNotesBundle()?.sections || [],
         state: mindMapState,
         buildQuestionCardHTML
       });
@@ -3310,7 +3416,7 @@ function switchTab(tab) {
 
 // ---- Global Event Delegation ----
 function bindEvents() {
-  // Course Switcher Dropdown
+  // Course Switcher Dropdown (permanently unlocked courses enter directly with zero password prompt!)
   document.getElementById('course-switcher')?.addEventListener('change', async e => {
     const targetId = e.target.value;
     if (targetId === ACTIVE_COURSE.course_id) return;
@@ -3318,6 +3424,23 @@ function bindEvents() {
     if (!targetCourse) return;
 
     if (targetCourse.requires_password && !getUnlockedCourseFromMemory(targetCourse.course_id)) {
+      if (PERMANENTLY_UNLOCKED_COURSES.has(targetCourse.course_id)) {
+        showToast(`正在免密加载「${targetCourse.name}」题库与笔记...`, 2200);
+        try {
+          const record = await unlockPasswordCourse(targetCourse.course_id, '');
+          await activateCourse(record.course || targetCourse, { preloadedRecord: record });
+          showToast(`已切换至「${targetCourse.name}」课程题库（已免密）`);
+        } catch (err) {
+          if (err?.needsPassword) {
+            PERMANENTLY_UNLOCKED_COURSES.delete(targetCourse.course_id);
+            openCourseUnlockModal(targetCourse);
+          } else {
+            showToast(`加载失败：${err.message}`);
+            e.target.value = ACTIVE_COURSE.course_id;
+          }
+        }
+        return;
+      }
       openCourseUnlockModal(targetCourse);
       return;
     }
@@ -3331,7 +3454,7 @@ function bindEvents() {
     }
   });
 
-  // Course Unlock Password Modal
+  // Course Unlock Password Modal (first-time unlock binds permanently to the student's account!)
   document.getElementById('btn-cancel-course-unlock')?.addEventListener('click', cancelCourseUnlockModal);
   document.getElementById('modal-course-unlock')?.addEventListener('click', e => {
     if (e.target.id === 'modal-course-unlock') cancelCourseUnlockModal();
@@ -3351,10 +3474,11 @@ function bindEvents() {
     try {
       const record = await unlockPasswordCourse(PENDING_UNLOCK_COURSE.course_id, pwd);
       const targetCourse = record.course || PENDING_UNLOCK_COURSE;
+      PERMANENTLY_UNLOCKED_COURSES.add(targetCourse.course_id);
       PENDING_UNLOCK_COURSE = null;
       document.getElementById('modal-course-unlock').classList.remove('open');
       await activateCourse(targetCourse, { preloadedRecord: record });
-      showToast(`🔓 已解锁「${targetCourse.name}」（共 ${ALL_PAPERS.length} 套 · ${ALL_QUESTIONS.length} 题，刷新页面后将自动重新锁定）`, 4000);
+      showToast(`已解锁「${targetCourse.name}」（共 ${ALL_PAPERS.length} 套 · ${ALL_QUESTIONS.length} 题），后续登录无需再输密码！`, 4000);
     } catch (err) {
       errEl.textContent = err?.message || '密码错误，请核对后再试。';
       errEl.classList.remove('hidden');
@@ -4517,33 +4641,22 @@ function bindEvents() {
     }
   });
 
-  // Version Update Announcement Modal (manual close ONLY, persisted per account in cloud!)
-  const openChangelogModal = ({ force = false } = {}) => {
-    if (!force && !hasUnreadReleaseForAccount(store)) return;
-    const modal = document.getElementById('modal-changelog');
-    const titleEl = document.getElementById('changelog-modal-title');
-    const bodyEl = document.getElementById('changelog-modal-body');
-    if (!modal || !bodyEl) return;
-    if (titleEl) titleEl.textContent = LATEST_RELEASE.title;
-    bodyEl.innerHTML = renderChangelogModalHTML();
-    modal.classList.add('open');
-  };
-
+  // Version Update Announcement Modal (per-course scoped + shared global, manual close ONLY, cloud-synced!)
   const closeChangelogModal = () => {
-    markLatestReleaseSeenForAccount(store);
+    markCourseReleasesSeen(store, ACTIVE_COURSE?.course_id || 'pde', getActiveCourseRemoteChangelog());
     document.getElementById('modal-changelog')?.classList.remove('open');
   };
 
   document.getElementById('btn-open-changelog')?.addEventListener('click', () => {
-    openChangelogModal({ force: true });
+    openScopedChangelogModal({ force: true });
   });
   document.getElementById('btn-uc-open-changelog')?.addEventListener('click', () => {
     document.getElementById('modal-user-center')?.classList.remove('open');
-    openChangelogModal({ force: true });
+    openScopedChangelogModal({ force: true });
   });
   document.getElementById('btn-backup-open-changelog')?.addEventListener('click', () => {
     document.getElementById('modal-backup')?.classList.remove('open');
-    openChangelogModal({ force: true });
+    openScopedChangelogModal({ force: true });
   });
   document.getElementById('btn-close-changelog-x')?.addEventListener('click', closeChangelogModal);
   document.getElementById('btn-ack-changelog')?.addEventListener('click', closeChangelogModal);
@@ -4589,7 +4702,7 @@ function bindEvents() {
     } else {
       pill.textContent = '云端已同步';
       pill.title = ACTIVE_COURSE.requires_password
-        ? '个人进度已云端同步 · 受保护内测课程仅内存加载（刷新需重输密码）'
+        ? '个人进度已云端同步 · 授权状态已绑定海大账号（后续登录免密直达）'
         : (bankFromCache
           ? '个人进度已云端同步 · 题库命中本地版本缓存（秒开省流量）'
           : '错题库、笔记与历史模拟试卷已同步至你的海大邮箱账号');
@@ -4618,6 +4731,7 @@ function handleSignedOut(notice = '') {
   document.getElementById('modal-user-center')?.classList.remove('open');
   document.getElementById('modal-share-paper-confirm')?.classList.remove('open');
   document.getElementById('floating-basket-root')?.classList.add('hidden');
+  PERMANENTLY_UNLOCKED_COURSES.clear();
   clearUnlockedCourseMemory();
   ALL_PAPERS = [];
   ALL_QUESTIONS = [];
@@ -4656,15 +4770,17 @@ async function handleSignedIn(session) {
   `;
 
   try {
-    const [, , catalog, profile] = await Promise.all([
+    const [, , catalog, profile, unlockedIds] = await Promise.all([
       waitForKatex(2500),
       store.bindUser(user.id),
       fetchCourseCatalog(),
       fetchMyUserProfile().catch(err => {
         console.warn('Profile bootstrap warning:', err);
         return null;
-      })
+      }),
+      fetchMyUnlockedCourseIds().catch(() => new Set())
     ]);
+    PERMANENTLY_UNLOCKED_COURSES = unlockedIds instanceof Set ? unlockedIds : new Set();
     if (profile) {
       currentUserProfile = {
         nickname: profile.nickname || '小七仔',
@@ -4690,18 +4806,6 @@ async function handleSignedIn(session) {
     updateUserCenterUI();
     renderFloatingBasket();
     checkLocalLatexServer();
-
-    // Show mandatory-close update announcement ONCE per account per release version (cloud-synced)
-    if (hasUnreadReleaseForAccount(store)) {
-      const modal = document.getElementById('modal-changelog');
-      const titleEl = document.getElementById('changelog-modal-title');
-      const bodyEl = document.getElementById('changelog-modal-body');
-      if (modal && bodyEl) {
-        if (titleEl) titleEl.textContent = LATEST_RELEASE.title;
-        bodyEl.innerHTML = renderChangelogModalHTML();
-        modal.classList.add('open');
-      }
-    }
   } catch (err) {
     console.error('Failed to load protected question bank:', err);
     contentEl.innerHTML = `

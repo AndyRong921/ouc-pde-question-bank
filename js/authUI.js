@@ -20,7 +20,7 @@ import {
   normalizeOucEmail,
   setKeepSignedInPref,
   STUDENT_ID_EMAIL_ERROR
-} from './supabaseClient.js?v=20261229m';
+} from './supabaseClient.js?v=20261229n';
 
 let authMode = 'register'; // 'register' | 'login' | 'otp'
 let pendingVerifyEmail = '';
