@@ -532,3 +532,159 @@ export async function saveCloudStudyState(userId, state) {
     .upsert(payload, { onConflict: 'user_id' });
   if (error) throw error;
 }
+
+
+/**
+ * Ensure and fetch the current authenticated student's profile (nickname + seq_no + is_admin + course_study_seconds).
+ * Default nickname is automatically assigned on server as "小七仔001", "小七仔002", ...
+ */
+export async function fetchMyUserProfile() {
+  const sb = getSupabase();
+  const { data, error } = await sb.rpc('ensure_my_profile');
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : data;
+  return row || { nickname: '小七仔', seq_no: null, is_admin: false, course_study_seconds: {}, updated_at: null };
+}
+
+/**
+ * Record active webpage study duration in seconds strictly for the active course (server-clamped).
+ */
+export async function recordStudyTime(courseId = 'pde', deltaSeconds = 0, { keepalive = false } = {}) {
+  const delta = Math.max(0, Math.min(180, Math.floor(Number(deltaSeconds) || 0)));
+  if (delta <= 0) return null;
+  const cid = String(courseId || 'pde').trim() || 'pde';
+  const sb = getSupabase();
+
+  if (keepalive) {
+    try {
+      const { data: sessionData } = await sb.auth.getSession();
+      const accessToken = sessionData?.session?.access_token;
+      if (!accessToken) return null;
+      await fetch(`${SUPABASE_URL}/rest/v1/rpc/record_study_time`, {
+        method: 'POST',
+        keepalive: true,
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: SUPABASE_PUBLISHABLE_KEY,
+          Authorization: `Bearer ${accessToken}`
+        },
+        body: JSON.stringify({ p_course_id: cid, p_delta_seconds: delta })
+      });
+    } catch {
+      // Best-effort flush on page hide
+    }
+    return null;
+  }
+
+  const { data, error } = await sb.rpc('record_study_time', {
+    p_course_id: cid,
+    p_delta_seconds: delta
+  });
+  if (error) throw error;
+  return Number(data) || 0;
+}
+
+/**
+ * Update the current student's display nickname (1-20 chars, no email / @ allowed).
+ */
+export async function updateMyNickname(newNickname) {
+  const sb = getSupabase();
+  const { data, error } = await sb.rpc('update_my_nickname', {
+    p_nickname: String(newNickname || '').trim()
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : data;
+  return row;
+}
+
+/**
+ * Fetch live dynamic Study Leaderboard for the active course.
+ * Supports sortBy: 'progress' (刷题进度) | 'duration' (在线学习时长).
+ * Returns ONLY anonymized rank + nickname + is_admin + mastered_count + total_questions + study_seconds + is_me (NEVER emails).
+ */
+export async function fetchStudyLeaderboard(courseId = 'pde', limit = 100, sortBy = 'progress') {
+  const sb = getSupabase();
+  const { data, error } = await sb.rpc('get_study_leaderboard', {
+    p_course_id: courseId || 'pde',
+    p_limit: limit,
+    p_sort_by: sortBy === 'duration' ? 'duration' : 'progress'
+  });
+  if (error) throw error;
+  return Array.isArray(data) ? data : [];
+}
+
+/**
+ * Fetch campus Shared Exam Papers Library for the active course (NEVER exposes emails or user IDs).
+ */
+export async function fetchSharedPapers(courseId = 'pde', sort = 'newest', limit = 100) {
+  const sb = getSupabase();
+  const { data, error } = await sb.rpc('get_shared_papers', {
+    p_course_id: courseId || 'pde',
+    p_sort: sort || 'newest',
+    p_limit: limit
+  });
+  if (error) throw error;
+  return Array.isArray(data) ? data : [];
+}
+
+/**
+ * Publish a student-composed exam paper into the course's Shared Exam Papers Library.
+ */
+export async function publishSharedPaper({
+  courseId = 'pde',
+  title,
+  description = '',
+  paperConfig = {},
+  paperItems = [],
+  initialDownloads = 1
+}) {
+  const sb = getSupabase();
+  const { data, error } = await sb.rpc('publish_shared_paper', {
+    p_course_id: courseId || 'pde',
+    p_title: String(title || '').trim(),
+    p_description: String(description || '').trim(),
+    p_paper_config: paperConfig || {},
+    p_paper_items: Array.isArray(paperItems) ? paperItems : [],
+    p_initial_downloads: Number(initialDownloads) ? 1 : 0
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : data;
+  return row;
+}
+
+/**
+ * Toggle like on a shared paper (1 like per user, atomic server update).
+ */
+export async function toggleSharedPaperLike(paperId) {
+  const sb = getSupabase();
+  const { data, error } = await sb.rpc('toggle_shared_paper_like', {
+    p_paper_id: paperId
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : data;
+  return row || { liked: false, like_count: 0 };
+}
+
+/**
+ * Atomically increment a shared paper's download counter when a user downloads its PDF.
+ */
+export async function incrementSharedPaperDownload(paperId) {
+  const sb = getSupabase();
+  const { data, error } = await sb.rpc('increment_shared_paper_download', {
+    p_paper_id: paperId
+  });
+  if (error) throw error;
+  return Number(data) || 0;
+}
+
+/**
+ * Delete own (or admin-moderated) shared paper from the library.
+ */
+export async function deleteSharedPaper(paperId) {
+  const sb = getSupabase();
+  const { data, error } = await sb.rpc('delete_shared_paper', {
+    p_paper_id: paperId
+  });
+  if (error) throw error;
+  return Boolean(data);
+}

@@ -20,8 +20,8 @@
   </script>
   <!-- Local vendored KaTeX (falls back to jsDelivr CDN automatically if needed) -->
   <link rel="stylesheet" href="./assets/katex/katex.min.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css';">
-  <link rel="stylesheet" href="./css/style.css?v=20261229k">
-  <link rel="stylesheet" href="./css/exam-print.css?v=20261229k">
+  <link rel="stylesheet" href="./css/style.css?v=20261229m">
+  <link rel="stylesheet" href="./css/exam-print.css?v=20261229m">
 </head>
 <body>
   <!-- ================= OUC (@stu.ouc.edu.cn) AUTHENTICATION PORTAL ================= -->
@@ -189,16 +189,15 @@
 
         <div class="topbar-actions">
           <span class="sync-pill" id="cloud-sync-pill" title="错题库、笔记与历史模拟试卷自动同步至云端">云端已同步</span>
-          <span class="user-email-pill" id="topbar-user-email" title=""></span>
           <button class="icon-btn-dark" data-toggle-theme title="点击循环切换配色：浅色 / 浅绿护眼 / 深色">浅色</button>
           <button class="icon-btn-dark hide-xs" id="btn-open-changelog" title="查看最近版本更新公告">
             更新
           </button>
-          <button class="icon-btn-dark" id="btn-backup-modal" title="导出或导入本地 JSON 备份">
-            备份
-          </button>
-          <button class="icon-btn-dark" id="btn-sign-out" title="退出当前海大邮箱账号">
-            退出
+          <button type="button" class="user-center-btn" id="btn-user-center" title="打开用户中心（查看刷题等级、修改昵称、排名、备份与退出登录）">
+            <span class="uc-btn-avatar" id="topbar-user-avatar">七</span>
+            <span class="uc-btn-name" id="topbar-user-nickname">用户中心</span>
+            <span class="admin-badge hidden" id="topbar-admin-badge">管理员</span>
+            <span class="uc-btn-rank rank-pill rank-lv0" id="topbar-user-rank">一窍不通</span>
           </button>
         </div>
       </div>
@@ -324,14 +323,15 @@
         </div>
       </section>
 
-      <!-- ================= VIEW 2: KNOWLEDGE POINT MAP & CAMPUS TOP 20 ================= -->
+      <!-- ================= VIEW 2: KNOWLEDGE POINT MAP & CAMPUS LEADERBOARDS ================= -->
       <section class="view-panel" id="view-knowledge">
         <div class="practice-toolbar" style="margin-bottom:16px;">
           <div class="toolbar-left">
             <div class="segmented" id="knowledge-subtab-switch">
               <button class="active" data-subtab="map">知识点考频图谱</button>
-              <button data-subtab="top-wrong">全校高频错题榜 Top 20</button>
-              <button data-subtab="top-freq">历年高频真题 Top 20</button>
+              <button data-subtab="study-rank">刷题排行榜</button>
+              <button data-subtab="top-wrong">高频错题榜 Top 20</button>
+              <button data-subtab="top-freq">高频真题 Top 20</button>
             </div>
           </div>
           <div class="toolbar-right">
@@ -452,7 +452,24 @@
 
       <!-- ================= VIEW 4: EXAM PAPER BUILDER & PDF STUDIO ================= -->
       <section class="view-panel" id="view-builder">
-        <div class="builder-layout">
+        <div class="practice-toolbar builder-top-bar">
+          <div class="toolbar-left">
+            <div class="segmented" id="builder-subtab-switch">
+              <button type="button" class="active" data-builder-subtab="compose">自主组卷 &amp; 预览</button>
+              <button type="button" data-builder-subtab="shared">共享试卷库 <span class="summary-subtab-cnt" id="badge-shared-papers">0</span></button>
+            </div>
+          </div>
+          <div class="toolbar-right" id="builder-top-actions">
+            <button type="button" class="btn btn-sm share-toggle-btn active" id="btn-toggle-share-paper" title="开启后，在导出下载试卷 PDF 时会询问是否共享至全校共享试卷库；关闭则仅自己下载">
+              <span class="share-toggle-dot"></span>
+              <span id="share-toggle-label">共享本卷：开启（下载时提醒）</span>
+            </button>
+            <button type="button" class="btn btn-sm" id="btn-share-now" title="立即将当前组好的试卷分享到全校共享试卷库">立即共享本卷</button>
+            <button type="button" class="btn btn-sm hidden" id="btn-refresh-shared-papers">刷新共享库</button>
+          </div>
+        </div>
+
+        <div class="builder-layout" id="builder-compose-pane">
           <!-- Left Config & Smart Generator Column -->
           <div class="builder-sidebar">
             <!-- 1. Exam Header Customization (2023A Template) -->
@@ -604,6 +621,24 @@
             </div>
           </div>
         </div>
+
+        <!-- Shared Exam Papers Library (共享试卷库) -->
+        <div class="shared-papers-pane hidden" id="builder-shared-pane">
+          <div class="shared-papers-bar">
+            <div class="shared-papers-bar-left">
+              <div class="segmented" id="shared-sort-switch">
+                <button type="button" class="active" data-shared-sort="newest">最新发布</button>
+                <button type="button" data-shared-sort="popular">最多点赞</button>
+                <button type="button" data-shared-sort="downloads">最多下载</button>
+              </div>
+              <input type="text" class="search-input shared-search-input" id="shared-search-input" placeholder="搜索试卷标题、说明或共享者昵称...">
+            </div>
+            <div class="shared-papers-bar-right">
+              <button type="button" class="btn btn-sm btn-primary" id="btn-shared-goto-compose">去组卷并分享新试卷 →</button>
+            </div>
+          </div>
+          <div id="shared-papers-grid"></div>
+        </div>
       </section>
     </main>
   </div>
@@ -736,6 +771,100 @@
     </div>
   </div>
 
+  <!-- User Center Modal (Nickname, Study Stats, Rank, Backup, Changelog, Sign Out) -->
+  <div class="modal-backdrop" id="modal-user-center" role="dialog" aria-modal="true" aria-labelledby="uc-modal-title">
+    <div class="modal-dialog uc-dialog">
+      <div class="modal-header">
+        <h3 id="uc-modal-title">用户中心</h3>
+        <button type="button" class="btn btn-sm" data-close-modal="modal-user-center">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="uc-profile-banner">
+          <div class="uc-avatar-lg" id="uc-avatar-lg">七</div>
+          <div class="uc-profile-info">
+            <div class="uc-name-row">
+              <strong id="uc-display-nickname">小七仔</strong>
+              <span class="admin-badge hidden" id="uc-admin-badge">管理员</span>
+              <span class="uc-seq-pill" id="uc-display-seq">成员编号</span>
+              <span class="rank-pill rank-lv0" id="uc-display-rank-pill">Lv.0 一窍不通</span>
+            </div>
+            <div class="uc-email-line">绑定邮箱：<span id="uc-display-email"></span></div>
+            <div class="uc-privacy-note">邮箱仅本人可见，全校刷题排行榜仅展示你的昵称与刷题等级</div>
+          </div>
+        </div>
+
+        <div class="uc-rank-card" id="uc-rank-card"></div>
+
+        <form id="form-update-nickname" class="uc-nickname-form">
+          <label for="input-uc-nickname">自定义昵称（1–20 个字符，实时同步至刷题排行榜）</label>
+          <div class="uc-nickname-row">
+            <input type="text" id="input-uc-nickname" class="auth-input" maxlength="20" placeholder="输入你喜欢的昵称（如：小七仔123、数理方程冲冲冲）" required>
+            <button type="submit" class="btn btn-primary" id="btn-save-nickname">保存昵称</button>
+          </div>
+          <div id="uc-nickname-msg" class="uc-nickname-msg"></div>
+        </form>
+
+        <div class="uc-stats-grid" id="uc-stats-grid">
+          <div class="uc-stat-cell">
+            <span class="uc-stat-label">当前课程已完成</span>
+            <strong id="uc-stat-mastered">0 / 0</strong>
+          </div>
+          <div class="uc-stat-cell">
+            <span class="uc-stat-label">本课在线学习</span>
+            <strong id="uc-stat-duration">0 分钟</strong>
+          </div>
+          <div class="uc-stat-cell">
+            <span class="uc-stat-label">当前排行</span>
+            <strong id="uc-stat-rank">加载中...</strong>
+          </div>
+          <div class="uc-stat-cell">
+            <span class="uc-stat-label">错题 / 个人笔记</span>
+            <strong id="uc-stat-wrong-notes">0 / 0 题</strong>
+          </div>
+        </div>
+
+        <div class="uc-tools-row">
+          <button type="button" class="btn btn-sm btn-primary" id="btn-uc-goto-rank">查看刷题排行榜 →</button>
+          <button type="button" class="btn btn-sm" id="btn-backup-modal">学习进度备份 / 导入</button>
+          <button type="button" class="btn btn-sm" id="btn-uc-open-changelog">查看更新公告</button>
+        </div>
+      </div>
+      <div class="modal-footer uc-footer">
+        <span class="changelog-footer-tip">个人数据实时加密同步至云端账号</span>
+        <button type="button" class="btn btn-danger-ghost" id="btn-sign-out">退出登录</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Share Exam Paper Confirmation Modal (下载前询问是否共享至共享试卷库) -->
+  <div class="modal-backdrop" id="modal-share-paper-confirm" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+    <div class="modal-dialog share-dialog">
+      <div class="modal-header">
+        <h3 id="share-modal-title">是否共享这套模拟试卷？</h3>
+        <button type="button" class="btn btn-sm" id="btn-cancel-share-modal">取消</button>
+      </div>
+      <div class="modal-body">
+        <p class="share-modal-intro" id="share-modal-intro">
+          选择「是」将把你组好的这份试卷加入本课程的<strong>「共享试卷库」</strong>，供全校同学直接浏览、下载与点赞；仅展示你的昵称，绝不显示邮箱。
+        </p>
+        <div class="share-meta-preview" id="share-meta-preview"></div>
+        <div class="auth-form-group" style="margin-top:12px;">
+          <label for="input-share-title">共享试卷名称（可自定义修改）</label>
+          <input type="text" id="input-share-title" class="auth-input" maxlength="120" placeholder="例如：数学物理方程考前重点冲刺模拟卷（一）">
+        </div>
+        <div class="auth-form-group" style="margin-bottom:4px;">
+          <label for="input-share-desc">推荐说明 / 组卷侧重（选填，最多 120 字）</label>
+          <input type="text" id="input-share-desc" class="auth-input" maxlength="120" placeholder="例如：覆盖老师划的分离变量法与傅里叶变换高频大题">
+        </div>
+        <div id="share-modal-error" class="uc-nickname-msg"></div>
+      </div>
+      <div class="modal-footer share-modal-footer">
+        <button type="button" class="btn" id="btn-confirm-share-no">否，仅自己下载 PDF</button>
+        <button type="button" class="btn btn-primary" id="btn-confirm-share-yes">是，共享并下载 PDF</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Version Update Announcement Modal (Must be manually closed via button) -->
   <div class="modal-backdrop" id="modal-changelog" role="dialog" aria-modal="true" aria-labelledby="changelog-modal-title">
     <div class="modal-dialog changelog-dialog">
@@ -763,6 +892,6 @@
   <!-- Local vendored KaTeX + Supabase JS SDK (with CDN fallback) -->
   <script src="./assets/katex/katex.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js';document.head.appendChild(s);"></script>
   <script src="./assets/supabase/supabase.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js';document.head.appendChild(s);"></script>
-  <script type="module" src="./js/app.js?v=20261229k"></script>
+  <script type="module" src="./js/app.js?v=20261229m"></script>
 </body>
 </html>

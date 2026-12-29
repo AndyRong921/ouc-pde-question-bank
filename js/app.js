@@ -11,37 +11,47 @@
  * - Dark Mode (preserving pure white A4 paper & blue answers), Cloud Sync, Campus Anonymous Top 20
  */
 
-import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229k';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229k';
-import { makeDefaultHeader, store } from './store.js?v=20261229k';
-import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229k';
-import { generateDirectExamPdfBlob, generatePersonalNotesPdfBlob } from './pdfExporter.js?v=20261229k';
-import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229k';
-import { getCourseNotedQuestions, renderPersonalNotesView } from './personalNotes.js?v=20261229k';
+import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229m';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229m';
+import { makeDefaultHeader, store } from './store.js?v=20261229m';
+import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229m';
+import { generateDirectExamPdfBlob, generatePersonalNotesPdfBlob } from './pdfExporter.js?v=20261229m';
+import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229m';
+import { getCourseNotedQuestions, renderPersonalNotesView } from './personalNotes.js?v=20261229m';
+import { getMasteryRank, MASTERY_RANKS } from './masteryRanks.js?v=20261229m';
 import {
   hasUnreadReleaseForAccount,
   LATEST_RELEASE,
   markLatestReleaseSeenForAccount,
   renderChangelogModalHTML
-} from './changelog.js?v=20261229k';
-import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229k';
+} from './changelog.js?v=20261229m';
+import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229m';
 import {
   clearUnlockedCourseMemory,
+  deleteSharedPaper,
   fetchCourseCatalog,
+  fetchMyUserProfile,
   fetchProtectedQuestionBank,
+  fetchSharedPapers,
+  fetchStudyLeaderboard,
   fetchTopWrongQuestions,
   getSupabase,
   getUnlockedCourseFromMemory,
+  incrementSharedPaperDownload,
   isValidOucEmail,
-  unlockPasswordCourse
-} from './supabaseClient.js?v=20261229k';
+  publishSharedPaper,
+  recordStudyTime,
+  toggleSharedPaperLike,
+  unlockPasswordCourse,
+  updateMyNickname
+} from './supabaseClient.js?v=20261229m';
 import {
   initAuthUI,
   openPasswordResetModal,
   showAuthChecking,
   showAuthPortal,
   showMainAppShell
-} from './authUI.js?v=20261229k';
+} from './authUI.js?v=20261229m';
 
 const LOCAL_LATEX_URL = 'http://127.0.0.1:8765';
 const PAGE_SIZE = 15;
@@ -68,11 +78,37 @@ let CHAPTER_KP_TREE = []; // [{ chapter, count, kps: [{ name, count }] }]
 let ALL_TYPES = [];
 
 let activeTab = 'practice';
-let knowledgeSubTab = 'map'; // 'map' | 'top-wrong' | 'top-freq'
+let knowledgeSubTab = 'map'; // 'map' | 'study-rank' | 'top-wrong' | 'top-freq'
 let kpMapViewMode = 'mindmap'; // 'mindmap' | 'list'
 let mindMapState = { mode: 'overview', chapter: null, kp: null, showAllQuestions: false };
 let campusTopWrong = null;
 let campusTopWrongLoading = false;
+let studyLeaderboard = null;
+let studyLeaderboardLoading = false;
+let studyLeaderboardSort = 'progress'; // 'progress' | 'duration'
+let currentUserProfile = { nickname: '小七仔', seq_no: null, is_admin: false, course_study_seconds: {}, email: '' };
+let studyTimerInterval = null;
+let studyTimerBound = false;
+let pendingStudySeconds = 0;
+let studyFlushInFlight = false;
+let studyFirstFlushDone = false;
+let builderSubTab = 'compose'; // 'compose' | 'shared'
+let shareOnDownloadEnabled = (() => {
+  try {
+    const v = localStorage.getItem('ouc_pde_share_prompt');
+    return v === null ? true : v === '1';
+  } catch {
+    return true;
+  }
+})();
+let sharedPapers = null;
+let sharedPapersLoading = false;
+let sharedPapersSort = 'newest'; // 'newest' | 'popular' | 'downloads'
+let sharedPapersSearch = '';
+let lastSharedCompositionMap = new Map(); // compositionKey -> sharedPaperId
+let loadedSharedPaperId = null;
+let loadedSharedPaperKey = null;
+let pendingShareContext = null; // { mode: 'download' | 'direct', showAnswers: boolean }
 let bankFromCache = false;
 let practiceMode = 'list'; // 'list' | 'focus'
 let bilingualMode = 'both'; // 'both' | 'en' | 'zh' (for bilingual courses)
@@ -459,6 +495,14 @@ function indexLoadedPapers(papers, { fromCache = false, preloadedTopWrong = null
 }
 
 async function activateCourse(courseMeta, { preloadedRecord = null, forceRefresh = false } = {}) {
+  // Flush accumulated study time strictly to the PREVIOUS course before switching!
+  const prevCourseId = ACTIVE_COURSE?.course_id;
+  if (activeUserId && prevCourseId && prevCourseId !== courseMeta?.course_id && pendingStudySeconds >= 3) {
+    await flushStudyTime({ keepalive: false, minSeconds: 3, courseIdOverride: prevCourseId });
+  }
+  pendingStudySeconds = 0;
+  studyFirstFlushDone = false;
+
   ACTIVE_COURSE = courseMeta;
   store.setActiveCourse(courseMeta);
 
@@ -469,6 +513,13 @@ async function activateCourse(courseMeta, { preloadedRecord = null, forceRefresh
   };
   wrongFilter = { chapter: 'ALL', type: 'ALL' };
   smartSelectedKPs.clear();
+  studyLeaderboard = null;
+  sharedPapers = null;
+  sharedPapersSearch = '';
+  loadedSharedPaperId = null;
+  loadedSharedPaperKey = null;
+  const spSearchEl = document.getElementById('shared-search-input');
+  if (spSearchEl) spSearchEl.value = '';
   mindMapState = { mode: 'overview', chapter: null, kp: null, showAllQuestions: false };
   personalNotesState.search = '';
   personalNotesState.chapter = 'ALL';
@@ -592,10 +643,283 @@ function getFilteredQuestions() {
   return list;
 }
 
+// ---- User Center, Mastery Rank & Global Stats ----
+function getAvatarInitial(nickname) {
+  const s = String(nickname || '').trim();
+  if (!s) return '七';
+  return Array.from(s)[0] || '七';
+}
+
+function renderAdminBadgeHTML(isAdmin, extraClass = '') {
+  if (!isAdmin) return '';
+  return `<span class="admin-badge ${extraClass}" title="平台管理员">管理员</span>`;
+}
+
+function formatStudyDuration(totalSeconds, { compact = false } = {}) {
+  const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  if (sec === 0) return '0 分钟';
+  if (sec < 60) return `${sec} 秒`;
+  const hrs = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const remSec = sec % 60;
+  if (hrs > 0) {
+    if (compact) return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
+    return mins > 0 ? `${hrs} 小时 ${mins} 分钟` : `${hrs} 小时`;
+  }
+  if (mins < 10 && remSec > 0 && !compact) {
+    return `${mins} 分 ${remSec} 秒`;
+  }
+  return compact ? `${mins} 分钟` : `${mins} 分钟`;
+}
+
+function getLiveMyStudySeconds(courseId = ACTIVE_COURSE?.course_id || 'pde') {
+  const cid = courseId || 'pde';
+  const stored = Number(currentUserProfile.course_study_seconds?.[cid]) || 0;
+  return cid === (ACTIVE_COURSE?.course_id || 'pde') ? stored + pendingStudySeconds : stored;
+}
+
+async function flushStudyTime({ keepalive = false, minSeconds = 5, courseIdOverride = null } = {}) {
+  if (!activeUserId || pendingStudySeconds < minSeconds) return;
+  if (studyFlushInFlight && !keepalive) return;
+  const targetCourseId = courseIdOverride || ACTIVE_COURSE?.course_id || 'pde';
+  const delta = Math.min(180, pendingStudySeconds);
+  pendingStudySeconds = Math.max(0, pendingStudySeconds - delta);
+  studyFlushInFlight = true;
+  try {
+    const updatedTotal = await recordStudyTime(targetCourseId, delta, { keepalive });
+    if (!currentUserProfile.course_study_seconds || typeof currentUserProfile.course_study_seconds !== 'object') {
+      currentUserProfile.course_study_seconds = {};
+    }
+    const prevStored = Number(currentUserProfile.course_study_seconds[targetCourseId]) || 0;
+    if (typeof updatedTotal === 'number' && updatedTotal >= 0) {
+      currentUserProfile.course_study_seconds[targetCourseId] = Math.max(prevStored, updatedTotal);
+      studyFirstFlushDone = true;
+    } else if (keepalive) {
+      currentUserProfile.course_study_seconds[targetCourseId] = prevStored + delta;
+    }
+  } catch (err) {
+    // Re-queue unsent seconds (capped at 180s) only if still on the same course
+    if (targetCourseId === (ACTIVE_COURSE?.course_id || 'pde')) {
+      pendingStudySeconds = Math.min(180, pendingStudySeconds + delta);
+    }
+    console.warn('Study duration sync warning:', err);
+  } finally {
+    studyFlushInFlight = false;
+    const durEl = document.getElementById('uc-stat-duration');
+    if (durEl) durEl.textContent = formatStudyDuration(getLiveMyStudySeconds());
+  }
+}
+
+function startStudyTimeTracker() {
+  if (studyTimerInterval) clearInterval(studyTimerInterval);
+  studyFirstFlushDone = false;
+  studyTimerInterval = setInterval(() => {
+    if (!activeUserId) return;
+    if (document.visibilityState !== 'visible') return;
+    pendingStudySeconds++;
+    const ucModal = document.getElementById('modal-user-center');
+    if (ucModal?.classList.contains('open')) {
+      const durEl = document.getElementById('uc-stat-duration');
+      if (durEl) durEl.textContent = formatStudyDuration(getLiveMyStudySeconds());
+    }
+    const threshold = studyFirstFlushDone ? 60 : 15;
+    if (pendingStudySeconds >= threshold) {
+      flushStudyTime({ keepalive: false, minSeconds: 5 });
+    }
+  }, 1000);
+
+  if (!studyTimerBound) {
+    studyTimerBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && activeUserId && pendingStudySeconds >= 5) {
+        flushStudyTime({ keepalive: true, minSeconds: 5 });
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      if (activeUserId && pendingStudySeconds >= 5) {
+        flushStudyTime({ keepalive: true, minSeconds: 5 });
+      }
+    });
+  }
+}
+
+function stopStudyTimeTracker() {
+  if (activeUserId && pendingStudySeconds >= 5) {
+    flushStudyTime({ keepalive: true, minSeconds: 5 });
+  }
+  if (studyTimerInterval) {
+    clearInterval(studyTimerInterval);
+    studyTimerInterval = null;
+  }
+  pendingStudySeconds = 0;
+  studyFirstFlushDone = false;
+}
+
+function getCurrentCourseMasteryInfo() {
+  const masteredCount = ALL_QUESTIONS.filter(q => store.isMastered(q.id)).length;
+  return getMasteryRank(masteredCount, ALL_QUESTIONS.length);
+}
+
+function renderMasteryRankCardHTML(info) {
+  const pctBar = Math.min(100, Math.max(0, info.pct));
+  const nextHintHtml = info.isMax
+    ? `<span class="uc-rank-next is-max">已达终极境界 · 本课程全部 ${info.total} 题 100% 满贯通关</span>`
+    : `<span class="uc-rank-next">距下一境界 <strong>${escapeHtml(info.nextRank.code)} ${escapeHtml(info.nextRank.title)}</strong>（${escapeHtml(info.nextRank.rangeLabel)}）还需掌握 <strong>${info.remainingToNext}</strong> 题</span>`;
+
+  const tiersGridHtml = MASTERY_RANKS.map(tier => {
+    const isCurrent = tier.level === info.rank.level;
+    const isUnlocked = tier.level <= info.rank.level;
+    const stateLabel = isCurrent ? '当前境界' : (isUnlocked ? '已解锁' : '待解锁');
+    return `
+      <div class="uc-tier-item ${isCurrent ? 'is-current' : ''} ${isUnlocked ? 'is-unlocked' : 'is-locked'}">
+        <div class="uc-tier-item-top">
+          <span class="rank-pill rank-${tier.tone}">${escapeHtml(tier.code)} ${escapeHtml(tier.title)}</span>
+          <span class="uc-tier-range">${escapeHtml(tier.rangeLabel)}</span>
+        </div>
+        <div class="uc-tier-item-foot">
+          <span class="uc-tier-motto">${escapeHtml(tier.motto)}</span>
+          <span class="uc-tier-state">${stateLabel}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="uc-rank-top">
+      <div class="uc-rank-title-wrap">
+        <span class="uc-rank-eyebrow">${escapeHtml(ACTIVE_COURSE?.name || '当前课程')} · 刷题境界</span>
+        <div class="uc-rank-main-line">
+          <span class="rank-pill rank-pill-lg rank-${info.rank.tone}">${escapeHtml(info.rank.code)} ${escapeHtml(info.rank.title)}</span>
+          <span class="uc-rank-pct">${escapeHtml(info.pctDisplay)}</span>
+        </div>
+      </div>
+      <div class="uc-rank-count-tag">${info.mastered} / ${info.total} 题</div>
+    </div>
+    <div class="uc-rank-motto">${escapeHtml(info.rank.motto)}</div>
+    <div class="uc-rank-bar-track" aria-label="刷题掌握进度">
+      <div class="uc-rank-bar-fill rank-fill-${info.rank.tone}" style="width:${pctBar.toFixed(1)}%"></div>
+    </div>
+    <div class="uc-rank-foot">${nextHintHtml}</div>
+    <details class="uc-tier-guide">
+      <summary>查看全部 ${MASTERY_RANKS.length} 级刷题境界图鉴（0% 一窍不通 → 100% 大道至简）▾</summary>
+      <div class="uc-tier-grid">${tiersGridHtml}</div>
+    </details>
+  `;
+}
+
+function updateUserCenterUI() {
+  const nick = (currentUserProfile.nickname || '小七仔').trim() || '小七仔';
+  const initial = getAvatarInitial(nick);
+  const info = getCurrentCourseMasteryInfo();
+  const wrongCount = store.getWrongIds().filter(id => QUESTION_BY_ID.has(id)).length;
+  const notesCount = getCourseNotedQuestions(ALL_QUESTIONS, store).length;
+
+  const topBtn = document.getElementById('btn-user-center');
+  const topAvatar = document.getElementById('topbar-user-avatar');
+  const topName = document.getElementById('topbar-user-nickname');
+  const topAdmin = document.getElementById('topbar-admin-badge');
+  const topRank = document.getElementById('topbar-user-rank');
+  if (topBtn) topBtn.classList.toggle('is-admin', Boolean(currentUserProfile.is_admin));
+  if (topAvatar) topAvatar.textContent = initial;
+  if (topName) topName.textContent = nick;
+  if (topAdmin) topAdmin.classList.toggle('hidden', !currentUserProfile.is_admin);
+  if (topRank) {
+    topRank.textContent = info.rank.title;
+    topRank.className = `uc-btn-rank rank-pill rank-${info.rank.tone}`;
+    topRank.title = `${info.rank.code} ${info.rank.title}（${info.pctDisplay}）`;
+  }
+
+  const ucBanner = document.querySelector('#modal-user-center .uc-profile-banner');
+  const ucAvatar = document.getElementById('uc-avatar-lg');
+  const ucName = document.getElementById('uc-display-nickname');
+  const ucAdmin = document.getElementById('uc-admin-badge');
+  const ucSeq = document.getElementById('uc-display-seq');
+  const ucRankPill = document.getElementById('uc-display-rank-pill');
+  const ucEmail = document.getElementById('uc-display-email');
+  const ucRankCard = document.getElementById('uc-rank-card');
+  const ucMastered = document.getElementById('uc-stat-mastered');
+  const ucDuration = document.getElementById('uc-stat-duration');
+  const ucWrongNotes = document.getElementById('uc-stat-wrong-notes');
+  const ucRank = document.getElementById('uc-stat-rank');
+
+  if (ucBanner) ucBanner.classList.toggle('is-admin', Boolean(currentUserProfile.is_admin));
+  if (ucAvatar) ucAvatar.textContent = initial;
+  if (ucName) ucName.textContent = nick;
+  if (ucAdmin) ucAdmin.classList.toggle('hidden', !currentUserProfile.is_admin);
+  if (ucSeq) {
+    ucSeq.textContent = currentUserProfile.seq_no
+      ? `第 ${String(currentUserProfile.seq_no).padStart(3, '0')} 号成员`
+      : '海大认证成员';
+  }
+  if (ucRankPill) {
+    ucRankPill.textContent = `${info.rank.code} ${info.rank.title}`;
+    ucRankPill.className = `rank-pill rank-${info.rank.tone}`;
+  }
+  if (ucEmail) ucEmail.textContent = currentUserProfile.email || '';
+  if (ucRankCard) {
+    const wasGuideOpen = Boolean(ucRankCard.querySelector('.uc-tier-guide')?.open);
+    ucRankCard.innerHTML = renderMasteryRankCardHTML(info);
+    if (wasGuideOpen) {
+      const det = ucRankCard.querySelector('.uc-tier-guide');
+      if (det) det.open = true;
+    }
+  }
+  if (ucMastered) ucMastered.textContent = `${info.mastered} / ${info.total} 题 (${info.pctDisplay})`;
+  if (ucDuration) ucDuration.textContent = formatStudyDuration(getLiveMyStudySeconds());
+  if (ucWrongNotes) ucWrongNotes.textContent = `${wrongCount} 题 / ${notesCount} 题`;
+  if (ucRank) {
+    if (Array.isArray(studyLeaderboard)) {
+      const me = studyLeaderboard.find(r => r.is_me);
+      const modeLabel = studyLeaderboardSort === 'duration' ? '时长' : '进度';
+      ucRank.textContent = me ? `${modeLabel}第 ${me.rank} 名 / ${studyLeaderboard.length} 人` : `共 ${studyLeaderboard.length} 人在榜`;
+    } else if (studyLeaderboardLoading) {
+      ucRank.textContent = '加载中...';
+    } else {
+      ucRank.textContent = '查看榜单';
+    }
+  }
+}
+
+async function openUserCenterModal() {
+  updateUserCenterUI();
+  const nickInput = document.getElementById('input-uc-nickname');
+  const msgEl = document.getElementById('uc-nickname-msg');
+  if (nickInput) nickInput.value = currentUserProfile.nickname || '';
+  if (msgEl) {
+    msgEl.textContent = '';
+    msgEl.className = 'uc-nickname-msg';
+  }
+  document.getElementById('modal-user-center')?.classList.add('open');
+
+  // Refresh profile & live course rank in background
+  if (!currentUserProfile.seq_no) {
+    fetchMyUserProfile()
+      .then(prof => {
+        if (prof?.nickname) {
+          currentUserProfile.nickname = prof.nickname;
+          currentUserProfile.seq_no = prof.seq_no ?? currentUserProfile.seq_no;
+          currentUserProfile.is_admin = Boolean(prof.is_admin);
+          if (prof.course_study_seconds && typeof prof.course_study_seconds === 'object') {
+            currentUserProfile.course_study_seconds = {
+              ...(currentUserProfile.course_study_seconds || {}),
+              ...prof.course_study_seconds
+            };
+          }
+          if (nickInput && document.activeElement !== nickInput) nickInput.value = prof.nickname;
+          updateUserCenterUI();
+        }
+      })
+      .catch(() => {});
+  }
+  if (studyLeaderboard === null) {
+    loadStudyLeaderboard(false);
+  }
+}
+
 // ---- Global Stats & Badges Update (scoped to active course!) ----
 function updateGlobalStats() {
   const wrongCount = store.getWrongIds().filter(id => QUESTION_BY_ID.has(id)).length;
-  const masteredCount = ALL_QUESTIONS.filter(q => store.isMastered(q.id)).length;
+  const rankInfo = getCurrentCourseMasteryInfo();
   const basketItems = store.getPaperItems().filter(it => QUESTION_BY_ID.has(it.id));
   const basketScore = basketItems.reduce((s, it) => s + (Number(it.score) || 0), 0);
 
@@ -605,10 +929,12 @@ function updateGlobalStats() {
 
   document.getElementById('stat-papers').innerHTML = `${ALL_PAPERS.length}<small>套</small>`;
   document.getElementById('stat-questions').innerHTML = `${ALL_QUESTIONS.length}<small>道</small>`;
-  document.getElementById('stat-mastered').innerHTML = `${masteredCount}<small>道</small>`;
+  document.getElementById('stat-mastered').innerHTML =
+    `${rankInfo.mastered}<small>道</small><span class="stat-rank-mini rank-pill rank-${rankInfo.rank.tone}" title="当前刷题境界：${escapeHtml(rankInfo.rank.code)} ${escapeHtml(rankInfo.rank.title)}（${escapeHtml(rankInfo.pctDisplay)}）">${escapeHtml(rankInfo.rank.title)}</span>`;
   document.getElementById('stat-wrong').innerHTML = `${wrongCount}<small>道</small>`;
   document.getElementById('stat-basket').innerHTML = `${basketItems.length}<small>题 · ${basketScore}分</small>`;
 
+  updateUserCenterUI();
   renderFloatingBasket();
 }
 
@@ -1682,7 +2008,240 @@ function renderPracticeView() {
   }
 }
 
-// ---- Render Knowledge Map & Campus Top 20 Leaderboard ----
+// ---- Render Knowledge Map & Campus Leaderboards ----
+async function loadStudyLeaderboard(force = false) {
+  if (studyLeaderboardLoading) return;
+  if (studyLeaderboard !== null && !force) return;
+  studyLeaderboardLoading = true;
+  if (activeTab === 'knowledge' && knowledgeSubTab === 'study-rank') {
+    renderKnowledgeSection();
+  }
+  updateUserCenterUI();
+  try {
+    if (force && pendingStudySeconds >= 5) {
+      await flushStudyTime({ keepalive: false, minSeconds: 5 });
+    }
+    studyLeaderboard = await fetchStudyLeaderboard(ACTIVE_COURSE.course_id, 100, studyLeaderboardSort);
+  } catch (err) {
+    console.warn('Failed to load study leaderboard:', err);
+    studyLeaderboard = [];
+    showToast('刷题排行榜加载失败，请稍后重试');
+  } finally {
+    studyLeaderboardLoading = false;
+    updateUserCenterUI();
+    if (activeTab === 'knowledge' && knowledgeSubTab === 'study-rank') {
+      renderKnowledgeSection();
+    }
+  }
+}
+
+function renderStudyLeaderboard(lbPanel) {
+  const isDuration = studyLeaderboardSort === 'duration';
+  const sortSwitchHtml = `
+    <div class="rank-mode-bar">
+      <div class="segmented" id="study-rank-sort-switch">
+        <button type="button" class="${!isDuration ? 'active' : ''}" data-rank-sort="progress">按刷题进度排行</button>
+        <button type="button" class="${isDuration ? 'active' : ''}" data-rank-sort="duration">按在线时长排行</button>
+      </div>
+      <span class="rank-mode-hint">
+        <strong>${escapeHtml(ACTIVE_COURSE.name)}</strong>独立榜单 ·
+        ${isDuration
+          ? '仅统计本课程的累计有效在线学习时长（各题库独立互不相通）'
+          : '仅统计本课程的已完成（已掌握）题数（各题库独立互不相通）'}
+        · 仅显示昵称，绝不展示邮箱
+      </span>
+    </div>
+  `;
+
+  if (studyLeaderboard === null || studyLeaderboardLoading) {
+    lbPanel.innerHTML = `
+      ${sortSwitchHtml}
+      <div class="empty-state">
+        <div class="spinner"></div>
+        <h3>正在同步全校实时${isDuration ? '在线学习时长' : '刷题进度'}排行榜...</h3>
+      </div>
+    `;
+    if (studyLeaderboard === null && !studyLeaderboardLoading) loadStudyLeaderboard(false);
+    return;
+  }
+
+  const rows = Array.isArray(studyLeaderboard) ? studyLeaderboard : [];
+  const totalQ = Math.max(
+    ALL_QUESTIONS.length,
+    rows.reduce((mx, r) => Math.max(mx, Number(r.total_questions) || 0), 0)
+  );
+
+  if (!rows.length) {
+    lbPanel.innerHTML = `
+      ${sortSwitchHtml}
+      <div class="empty-state">
+        <h3>当前课程排行榜暂无记录</h3>
+        <p>快去「真题练习」开始刷题，即可立即登上实时进度榜与在线时长榜。</p>
+      </div>
+    `;
+    return;
+  }
+
+  const meIndex = rows.findIndex(r => r.is_me);
+  const meRow = meIndex >= 0 ? rows[meIndex] : null;
+  const meMastered = meRow ? Number(meRow.mastered_count) || 0 : ALL_QUESTIONS.filter(q => store.isMastered(q.id)).length;
+  const meSeconds = Math.max(Number(meRow?.study_seconds) || 0, getLiveMyStudySeconds());
+  const meRankInfo = getMasteryRank(meMastered, totalQ);
+  const meNick = meRow ? meRow.nickname : (currentUserProfile.nickname || '小七仔');
+
+  let gapText = '';
+  if (meRow) {
+    if (isDuration) {
+      if (meRow.rank === 1 && meSeconds > 0) {
+        gapText = '当前位列全校在线学习时长第 1 名，坚持就是胜利！';
+      } else if (meIndex > 0) {
+        const above = rows[meIndex - 1];
+        const diffSec = Math.max(1, (Number(above.study_seconds) || 0) - meSeconds);
+        gapText = `距上一名（第 ${above.rank} 名）还差 ${formatStudyDuration(diffSec)}`;
+      } else {
+        gapText = '保持页面打开认真刷题，时长将自动累计同步！';
+      }
+    } else {
+      if (meRow.rank === 1 && meMastered > 0) {
+        gapText = '当前位列本课程第 1 名，继续保持领先！';
+      } else if (meIndex > 0) {
+        const above = rows[meIndex - 1];
+        const diff = Math.max(1, (Number(above.mastered_count) || 0) - meMastered + (Number(above.mastered_count) === meMastered ? 1 : 0));
+        gapText = `距上一名（第 ${above.rank} 名）还差 ${diff} 题`;
+      } else {
+        gapText = '快去标记掌握第一道真题，冲刺榜首！';
+      }
+    }
+  }
+  const tierGapText = meRankInfo.isMax
+    ? '已解锁终极境界「大道至简」'
+    : `再掌握 ${meRankInfo.remainingToNext} 题晋升「${meRankInfo.nextRank.title}」`;
+
+  const meIsAdmin = meRow ? Boolean(meRow.is_admin) : Boolean(currentUserProfile.is_admin);
+  const myBannerHtml = `
+    <div class="rank-my-banner ${meIsAdmin ? 'is-admin' : ''}">
+      <div class="rank-my-left">
+        <div class="rank-my-avatar">${escapeHtml(getAvatarInitial(meNick))}</div>
+        <div class="rank-my-info">
+          <div class="rank-my-title-row">
+            <span class="rank-my-label">${isDuration ? '我的在线时长排名' : '我的刷题进度排名'}</span>
+            <strong class="rank-my-pos">${meRow ? `第 ${meRow.rank} 名` : '暂未上榜'}</strong>
+            <span class="rank-my-total">/ 共 ${rows.length} 位同学</span>
+          </div>
+          <div class="rank-my-user-row">
+            <span class="rank-my-nick">${escapeHtml(meNick)}</span>
+            ${renderAdminBadgeHTML(meIsAdmin)}
+            <span class="rank-pill rank-${meRankInfo.rank.tone}">${escapeHtml(meRankInfo.rank.code)} ${escapeHtml(meRankInfo.rank.title)}</span>
+            ${isDuration
+              ? `<span class="rank-my-count">累计在线 <strong>${escapeHtml(formatStudyDuration(meSeconds))}</strong> · 已掌握 ${meMastered} 题</span>`
+              : `<span class="rank-my-count">已完成 ${meMastered} / ${totalQ} 题（${escapeHtml(meRankInfo.pctDisplay)}）· 在线 ${escapeHtml(formatStudyDuration(meSeconds, { compact: true }))}</span>`
+            }
+          </div>
+          <div class="rank-my-sub">${escapeHtml(gapText)} · ${escapeHtml(tierGapText)}</div>
+        </div>
+      </div>
+      <div class="rank-my-actions">
+        <button type="button" class="btn btn-sm btn-primary" data-open-user-center="1">修改昵称 / 境界图鉴</button>
+      </div>
+    </div>
+  `;
+
+  // Top-3 typographic podium (strictly zero emojis, zero emails)
+  const top3 = rows.slice(0, 3);
+  const podiumOrder = top3.length === 3 ? [top3[1], top3[0], top3[2]] : top3;
+  const podiumHtml = top3.length >= 2 ? `
+    <div class="rank-podium">
+      ${podiumOrder.map(row => {
+        const mCnt = Number(row.mastered_count) || 0;
+        const sSec = row.is_me ? Math.max(Number(row.study_seconds) || 0, getLiveMyStudySeconds()) : (Number(row.study_seconds) || 0);
+        const rInfo = getMasteryRank(mCnt, totalQ);
+        const topCls = row.rank === 1 ? 'top1' : (row.rank === 2 ? 'top2' : 'top3');
+        const label = row.rank === 1 ? 'TOP 1 · 榜首' : (row.rank === 2 ? 'TOP 2 · 榜眼' : 'TOP 3 · 探花');
+        return `
+          <div class="rank-podium-card ${topCls} ${row.is_me ? 'is-me' : ''} ${row.is_admin ? 'is-admin' : ''}">
+            <div class="rank-podium-badge">${label}</div>
+            <div class="rank-podium-avatar">${escapeHtml(getAvatarInitial(row.nickname))}</div>
+            <div class="rank-podium-name">
+              <span>${escapeHtml(row.nickname)}</span>
+              ${renderAdminBadgeHTML(row.is_admin)}
+              ${row.is_me ? '<span class="rank-me-pill">我</span>' : ''}
+            </div>
+            <span class="rank-pill rank-${rInfo.rank.tone}">${escapeHtml(rInfo.rank.code)} ${escapeHtml(rInfo.rank.title)}</span>
+            ${isDuration
+              ? `<div class="rank-podium-score"><strong>${escapeHtml(formatStudyDuration(sSec))}</strong></div>
+                 <div class="rank-podium-sub">已掌握 ${mCnt} / ${totalQ} 题（${escapeHtml(rInfo.pctDisplay)}）</div>`
+              : `<div class="rank-podium-score"><strong>${mCnt}</strong><span> / ${totalQ} 题（${escapeHtml(rInfo.pctDisplay)}）</span></div>
+                 <div class="rank-podium-sub">累计在线 ${escapeHtml(formatStudyDuration(sSec, { compact: true }))}</div>`
+            }
+          </div>
+        `;
+      }).join('')}
+    </div>
+  ` : '';
+
+  const maxCount = Math.max(1, Number(rows[0]?.mastered_count) || 1);
+  const maxSeconds = Math.max(
+    60,
+    ...rows.map(r => (r.is_me ? Math.max(Number(r.study_seconds) || 0, getLiveMyStudySeconds()) : (Number(r.study_seconds) || 0)))
+  );
+
+  const tableRowsHtml = rows.map(row => {
+    const mCnt = Number(row.mastered_count) || 0;
+    const sSec = row.is_me ? Math.max(Number(row.study_seconds) || 0, getLiveMyStudySeconds()) : (Number(row.study_seconds) || 0);
+    const rInfo = getMasteryRank(mCnt, totalQ);
+    const barW = isDuration
+      ? (sSec > 0 ? Math.max(3, Math.min(100, (sSec / maxSeconds) * 100)) : 0)
+      : (totalQ > 0 ? Math.min(100, (mCnt / totalQ) * 100) : Math.min(100, (mCnt / maxCount) * 100));
+    const fillClass = isDuration ? 'rank-fill-duration' : `rank-fill-${rInfo.rank.tone}`;
+    const rankBadgeCls = row.rank === 1 ? 'top1' : (row.rank === 2 ? 'top2' : (row.rank === 3 ? 'top3' : ''));
+    return `
+      <div class="rank-row ${row.is_me ? 'is-me' : ''} ${row.is_admin ? 'is-admin' : ''}">
+        <div class="rank-col-pos">
+          <span class="rank-badge ${rankBadgeCls}">${row.rank <= 3 ? `TOP ${row.rank}` : `#${row.rank}`}</span>
+        </div>
+        <div class="rank-col-user">
+          <span class="rank-row-avatar ${row.is_admin ? 'is-admin' : ''}">${escapeHtml(getAvatarInitial(row.nickname))}</span>
+          <div class="rank-user-meta">
+            <div class="rank-user-name-line">
+              <span class="rank-user-nick">${escapeHtml(row.nickname)}</span>
+              ${renderAdminBadgeHTML(row.is_admin)}
+              ${row.is_me ? '<span class="rank-me-pill">我</span>' : ''}
+            </div>
+            <span class="rank-pill rank-pill-sm rank-${rInfo.rank.tone}">${escapeHtml(rInfo.rank.code)} ${escapeHtml(rInfo.rank.title)}</span>
+          </div>
+        </div>
+        <div class="rank-col-progress">
+          <div class="rank-progress-nums">
+            ${isDuration
+              ? `<strong>${escapeHtml(formatStudyDuration(sSec))}</strong><span>已掌握 ${mCnt} 题 (${escapeHtml(rInfo.pctDisplay)})</span>`
+              : `<strong>${mCnt} 题 (${escapeHtml(rInfo.pctDisplay)})</strong><span>在线 ${escapeHtml(formatStudyDuration(sSec, { compact: true }))}</span>`
+            }
+          </div>
+          <div class="rank-bar-track">
+            <div class="rank-bar-fill ${fillClass}" style="width:${barW.toFixed(1)}%"></div>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  lbPanel.innerHTML = `
+    ${sortSwitchHtml}
+    ${myBannerHtml}
+    ${podiumHtml}
+    <div class="rank-table-card">
+      <div class="rank-table-head">
+        <span>排名</span>
+        <span>同学昵称 &amp; 刷题境界</span>
+        <span>${isDuration ? '累计在线学习时长' : `已完成进度（共 ${totalQ} 题）`}</span>
+      </div>
+      <div class="rank-table-body">
+        ${tableRowsHtml}
+      </div>
+    </div>
+  `;
+}
+
 async function loadCampusTopWrong(force = false) {
   if (campusTopWrongLoading) return;
   if (campusTopWrong !== null && !force) return;
@@ -1769,7 +2328,13 @@ function renderKnowledgeSection() {
   mapGrid.classList.add('hidden');
   mapModeSwitch?.classList.add('hidden');
   lbPanel.classList.remove('hidden');
-  refreshBtn.classList.toggle('hidden', knowledgeSubTab !== 'top-wrong');
+  refreshBtn.classList.toggle('hidden', knowledgeSubTab !== 'top-wrong' && knowledgeSubTab !== 'study-rank');
+
+  if (knowledgeSubTab === 'study-rank') {
+    addTopBtn.classList.add('hidden');
+    renderStudyLeaderboard(lbPanel);
+    return;
+  }
 
   if (knowledgeSubTab === 'top-wrong') {
     if (campusTopWrong === null || campusTopWrongLoading) {
@@ -2362,6 +2927,361 @@ function openInOverleaf(showAnswers) {
   showToast('正在跳转到 Overleaf，请在左上角 Menu 将编译器设为 XeLaTeX 后编译！', 4000);
 }
 
+// ---- Shared Exam Papers Library & Share-on-Download Flow (共享试卷库) ----
+function getCurrentPaperCompositionKey(items, title) {
+  const sig = (items || []).map(it => `${it.id}:${Number(it.score) || 0}`).join(',');
+  return `${ACTIVE_COURSE?.course_id || 'pde'}|${String(title || '').trim()}|${sig}`;
+}
+
+function updateShareToggleUI() {
+  const btn = document.getElementById('btn-toggle-share-paper');
+  const label = document.getElementById('share-toggle-label');
+  if (btn) btn.classList.toggle('active', Boolean(shareOnDownloadEnabled));
+  if (label) {
+    label.textContent = shareOnDownloadEnabled
+      ? '共享本卷：开启（下载时提醒）'
+      : '共享本卷：关闭（仅自用）';
+  }
+}
+
+function updateSharedPapersBadge() {
+  const badge = document.getElementById('badge-shared-papers');
+  if (!badge) return;
+  badge.textContent = Array.isArray(sharedPapers) ? String(sharedPapers.length) : '0';
+}
+
+async function loadSharedPapers(force = false) {
+  if (sharedPapersLoading) return;
+  if (sharedPapers !== null && !force) return;
+  sharedPapersLoading = true;
+  if (activeTab === 'builder' && builderSubTab === 'shared') {
+    renderSharedPapersLibrary();
+  }
+  try {
+    sharedPapers = await fetchSharedPapers(ACTIVE_COURSE.course_id, sharedPapersSort, 100);
+  } catch (err) {
+    console.warn('Failed to load shared papers:', err);
+    sharedPapers = [];
+    if (activeTab === 'builder' && builderSubTab === 'shared') {
+      showToast('共享试卷库加载失败，请稍后重试');
+    }
+  } finally {
+    sharedPapersLoading = false;
+    updateSharedPapersBadge();
+    if (activeTab === 'builder' && builderSubTab === 'shared') {
+      renderSharedPapersLibrary();
+    }
+  }
+}
+
+function renderBuilderSubView() {
+  const composePane = document.getElementById('builder-compose-pane');
+  const sharedPane = document.getElementById('builder-shared-pane');
+  const shareToggleBtn = document.getElementById('btn-toggle-share-paper');
+  const shareNowBtn = document.getElementById('btn-share-now');
+  const refreshSharedBtn = document.getElementById('btn-refresh-shared-papers');
+
+  document.querySelectorAll('#builder-subtab-switch [data-builder-subtab]').forEach(b => {
+    b.classList.toggle('active', b.dataset.builderSubtab === builderSubTab);
+  });
+
+  const isShared = builderSubTab === 'shared';
+  composePane?.classList.toggle('hidden', isShared);
+  sharedPane?.classList.toggle('hidden', !isShared);
+  shareToggleBtn?.classList.toggle('hidden', isShared);
+  shareNowBtn?.classList.toggle('hidden', isShared);
+  refreshSharedBtn?.classList.toggle('hidden', !isShared);
+  updateShareToggleUI();
+  updateSharedPapersBadge();
+
+  if (isShared) {
+    if (sharedPapers === null) loadSharedPapers(false);
+    renderSharedPapersLibrary();
+  } else {
+    syncBuilderConfigInputs();
+    renderSmartKPCheckboxes();
+    renderBuilderBasketAndPreview();
+    if (sharedPapers === null && !sharedPapersLoading) {
+      // Quietly fetch count for the tab badge
+      loadSharedPapers(false);
+    }
+  }
+}
+
+function renderSharedPapersLibrary() {
+  const grid = document.getElementById('shared-papers-grid');
+  if (!grid) return;
+
+  document.querySelectorAll('#shared-sort-switch [data-shared-sort]').forEach(b => {
+    b.classList.toggle('active', b.dataset.sharedSort === sharedPapersSort);
+  });
+
+  if (sharedPapers === null || sharedPapersLoading) {
+    grid.innerHTML = `
+      <div class="empty-state">
+        <div class="spinner"></div>
+        <h3>正在加载「${escapeHtml(ACTIVE_COURSE.name)}」共享试卷库...</h3>
+      </div>
+    `;
+    return;
+  }
+
+  const kw = sharedPapersSearch.trim().toLowerCase();
+  const list = sharedPapers.filter(p => {
+    if (!kw) return true;
+    const hay = `${p.title || ''} ${p.description || ''} ${p.author_nickname || ''}`.toLowerCase();
+    return hay.includes(kw);
+  });
+
+  if (!sharedPapers.length) {
+    grid.innerHTML = `
+      <div class="empty-state">
+        <h3>「${escapeHtml(ACTIVE_COURSE.name)}」共享试卷库暂为空</h3>
+        <p>在「自主组卷 &amp; 预览」组好试卷并导出下载时，选择「是，共享并下载」，即可成为本课程第一位共享试卷的同学！</p>
+        <button type="button" class="btn btn-primary" style="margin-top:12px;" data-sp-goto-compose="1">去自主组卷并共享第一套试卷 →</button>
+      </div>
+    `;
+    return;
+  }
+
+  if (!list.length) {
+    grid.innerHTML = `
+      <div class="empty-state">
+        <h3>未找到包含「${escapeHtml(sharedPapersSearch)}」的共享试卷</h3>
+        <p>请尝试清空关键词或更换搜索词。</p>
+      </div>
+    `;
+    return;
+  }
+
+  const cardsHtml = list.map(p => {
+    const dt = p.created_at
+      ? new Date(p.created_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+      : '';
+    const validItems = (Array.isArray(p.paper_items) ? p.paper_items : []).filter(it => QUESTION_BY_ID.has(it.id));
+    const typesSet = Array.from(new Set(validItems.map(it => it.typeName || QUESTION_BY_ID.get(it.id)?.question_type).filter(Boolean)));
+    const canDelete = Boolean(p.is_mine || currentUserProfile.is_admin);
+    const deleteLabel = !p.is_mine && currentUserProfile.is_admin ? '管理员删除' : '删除';
+    return `
+      <article class="sp-card ${p.author_is_admin ? 'is-admin-paper' : ''} ${p.is_mine ? 'is-mine' : ''}" data-sp-id="${escapeHtml(p.id)}">
+        <div class="sp-card-top">
+          <div class="sp-badges">
+            <span class="badge badge-paper">${Number(p.question_count) || validItems.length} 题 · ${Number(p.total_score) || 0} 分</span>
+            ${p.is_mine ? '<span class="rank-me-pill">我共享的</span>' : ''}
+            ${typesSet.slice(0, 3).map(t => `<span class="badge badge-type">${escapeHtml(t)}</span>`).join('')}
+          </div>
+          <span class="sp-date">${escapeHtml(dt)}</span>
+        </div>
+
+        <h3 class="sp-title">${escapeHtml(p.title)}</h3>
+        ${p.description ? `<p class="sp-desc">${escapeHtml(p.description)}</p>` : ''}
+
+        <div class="sp-meta-strip">
+          <div class="sp-author">
+            <span class="sp-author-avatar ${p.author_is_admin ? 'is-admin' : ''}">${escapeHtml(getAvatarInitial(p.author_nickname))}</span>
+            <span class="sp-author-label">共享者：</span>
+            <strong class="sp-author-nick">${escapeHtml(p.author_nickname || '小七仔')}</strong>
+            ${renderAdminBadgeHTML(p.author_is_admin)}
+          </div>
+          <div class="sp-counters">
+            <span class="sp-stat-pill" title="累计下载次数">下载 <strong>${Number(p.download_count) || 0}</strong></span>
+            <button type="button" class="sp-like-btn ${p.liked_by_me ? 'liked' : ''}" data-sp-act="like" data-sp-id="${escapeHtml(p.id)}" title="${p.liked_by_me ? '取消点赞' : '给这份试卷点赞'}">
+              <span>${p.liked_by_me ? '已赞' : '点赞'}</span>
+              <strong>${Number(p.like_count) || 0}</strong>
+            </button>
+          </div>
+        </div>
+
+        <div class="sp-actions">
+          <button type="button" class="btn btn-sm" data-sp-act="load" data-sp-id="${escapeHtml(p.id)}">载入预览</button>
+          <button type="button" class="btn btn-sm btn-primary" data-sp-act="dl-blank" data-sp-id="${escapeHtml(p.id)}">下载空白卷</button>
+          <button type="button" class="btn btn-sm btn-blue" data-sp-act="dl-answer" data-sp-id="${escapeHtml(p.id)}">下载蓝字答案</button>
+          ${canDelete ? `<button type="button" class="btn btn-sm btn-danger-ghost sp-del-btn" data-sp-act="delete" data-sp-id="${escapeHtml(p.id)}">${deleteLabel}</button>` : ''}
+        </div>
+      </article>
+    `;
+  }).join('');
+
+  grid.innerHTML = `
+    <div class="leaderboard-intro" style="margin-bottom:12px;">
+      <span><strong>${escapeHtml(ACTIVE_COURSE.name)} · 共享试卷库</strong>（共 ${list.length} 套）· 各课程共享试卷完全独立互不相通</span>
+      <span style="font-size:12px;color:var(--text-muted);">仅展示昵称、下载量与点赞量 · 仅发布者本人与管理员可删除</span>
+    </div>
+    <div class="sp-grid">${cardsHtml}</div>
+  `;
+}
+
+function openSharePaperModal({ mode = 'download', showAnswers = false } = {}) {
+  const basketItems = store.getPaperItems().filter(it => QUESTION_BY_ID.has(it.id));
+  if (!basketItems.length) {
+    showToast('当前组卷篮为空，请先选择或一键生成试题！');
+    return;
+  }
+
+  pendingShareContext = { mode, showAnswers };
+  const cfg = store.getPaperConfig();
+  const totalScore = basketItems.reduce((s, it) => s + (Number(it.score) || 0), 0);
+  const nick = (currentUserProfile.nickname || '小七仔').trim() || '小七仔';
+
+  const titleEl = document.getElementById('share-modal-title');
+  const introEl = document.getElementById('share-modal-intro');
+  const metaEl = document.getElementById('share-meta-preview');
+  const titleInp = document.getElementById('input-share-title');
+  const descInp = document.getElementById('input-share-desc');
+  const errEl = document.getElementById('share-modal-error');
+  const yesBtn = document.getElementById('btn-confirm-share-yes');
+  const noBtn = document.getElementById('btn-confirm-share-no');
+
+  if (titleEl) {
+    titleEl.textContent = mode === 'download' ? '下载前提醒：是否共享这套模拟试卷？' : '共享当前试卷至「共享试卷库」';
+  }
+  if (introEl) {
+    introEl.innerHTML = mode === 'download'
+      ? `选择「是」将把你组好的这份试卷加入本课程的<strong>「共享试卷库」</strong>并立即下载${showAnswers ? '蓝字答案' : '空白试卷'} PDF；仅展示你的昵称，绝不显示邮箱。`
+      : '确认共享后，全校同学均可在本课程的<strong>「共享试卷库」</strong>中预览、下载并点赞你组的这份试卷；仅展示你的昵称，绝不显示邮箱。';
+  }
+  if (metaEl) {
+    metaEl.innerHTML = `
+      <span>共享署名：<strong>${escapeHtml(nick)}</strong> ${renderAdminBadgeHTML(currentUserProfile.is_admin)}</span>
+      <span>课程：<strong>${escapeHtml(ACTIVE_COURSE.name)}</strong></span>
+      <span>题量：<strong>${basketItems.length} 题 · ${totalScore} 分</strong></span>
+    `;
+  }
+  if (titleInp) titleInp.value = cfg.title || `${ACTIVE_COURSE.name}模拟试卷`;
+  if (descInp) descInp.value = '';
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.className = 'uc-nickname-msg';
+  }
+  if (yesBtn) {
+    yesBtn.disabled = false;
+    yesBtn.textContent = mode === 'download'
+      ? `是，共享并下载${showAnswers ? '蓝字答案' : '空白卷'} PDF`
+      : '确认共享至试卷库';
+  }
+  if (noBtn) {
+    noBtn.classList.toggle('hidden', mode !== 'download');
+    noBtn.textContent = '否，仅自己下载 PDF';
+  }
+
+  document.getElementById('modal-share-paper-confirm')?.classList.add('open');
+}
+
+function closeSharePaperModal() {
+  pendingShareContext = null;
+  document.getElementById('modal-share-paper-confirm')?.classList.remove('open');
+}
+
+function handleDownloadExamClick(showAnswers) {
+  if (isExportingPdf) {
+    showToast('正在生成上一份 PDF，请稍候...');
+    return;
+  }
+  const basketItems = store.getPaperItems().filter(it => QUESTION_BY_ID.has(it.id));
+  if (!basketItems.length) {
+    showToast('当前组卷篮为空，请先选择或一键生成试题！');
+    return;
+  }
+  const cfg = store.getPaperConfig();
+  const compKey = getCurrentPaperCompositionKey(basketItems, cfg.title);
+
+  // If this exact unmodified paper was loaded from Shared Library, skip share prompt & bump its download count
+  if (loadedSharedPaperId && loadedSharedPaperKey === compKey) {
+    const spId = loadedSharedPaperId;
+    exportExamPDF(showAnswers).then(() => {
+      incrementSharedPaperDownload(spId)
+        .then(newCnt => {
+          const hit = (sharedPapers || []).find(x => x.id === spId);
+          if (hit && newCnt) hit.download_count = newCnt;
+        })
+        .catch(() => {});
+    });
+    return;
+  }
+
+  // If user already shared this exact composition, skip re-prompting & increment its download count
+  const alreadySharedId = lastSharedCompositionMap.get(compKey);
+  if (alreadySharedId) {
+    exportExamPDF(showAnswers).then(() => {
+      incrementSharedPaperDownload(alreadySharedId)
+        .then(newCnt => {
+          const hit = (sharedPapers || []).find(x => x.id === alreadySharedId);
+          if (hit && newCnt) hit.download_count = newCnt;
+        })
+        .catch(() => {});
+    });
+    return;
+  }
+
+  if (shareOnDownloadEnabled) {
+    openSharePaperModal({ mode: 'download', showAnswers });
+    return;
+  }
+
+  exportExamPDF(showAnswers);
+}
+
+async function exportSharedPaperDirectPDF(paper, showAnswers, triggerBtn = null) {
+  if (isExportingPdf) {
+    showToast('正在生成上一份 PDF，请稍候...');
+    return;
+  }
+  const items = (Array.isArray(paper.paper_items) ? paper.paper_items : []).filter(it => QUESTION_BY_ID.has(it.id));
+  const sections = groupPaperSections(items, QUESTION_BY_ID, getEffectiveCourseTypeOrder());
+  if (!sections.length) {
+    showToast('该共享试卷在当前题库中无可用试题。');
+    return;
+  }
+
+  const effConfig = {
+    ...makeDefaultHeader(1, ACTIVE_COURSE),
+    ...(paper.paper_config || {}),
+    title: paper.title || paper.paper_config?.title || `${ACTIVE_COURSE.name}模拟试卷`,
+    examLanguage: ACTIVE_COURSE?.exam_language || 'zh',
+    courseId: ACTIVE_COURSE?.course_id || 'pde'
+  };
+  const baseName = (effConfig.title || `${ACTIVE_COURSE.name}模拟试卷`).replace(/[\\/:*?"<>|]/g, '_');
+  const suffix = showAnswers ? '_蓝字参考答案' : '_空白试卷';
+  const targetFilename = `${baseName}${suffix}.pdf`;
+
+  const origText = triggerBtn?.textContent || '';
+  isExportingPdf = true;
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = '正在生成 PDF...';
+  }
+  showToast(`正在生成高清 A4 ${showAnswers ? '蓝字答案' : '空白试卷'} PDF，即将自动下载...`, 2600);
+
+  try {
+    const { blob, pageCount } = await generateDirectExamPdfBlob(effConfig, sections, showAnswers, {
+      onProgress(curr, total) {
+        if (triggerBtn) triggerBtn.textContent = `生成中 (${curr}/${total})...`;
+      }
+    });
+    downloadBlob(blob, targetFilename);
+    showToast(`已直接下载（共 ${pageCount} 页）：${targetFilename}`, 3600);
+
+    try {
+      const newCount = await incrementSharedPaperDownload(paper.id);
+      if (newCount > 0) {
+        paper.download_count = newCount;
+        renderSharedPapersLibrary();
+      }
+    } catch (e) {
+      console.warn('Download counter increment warning:', e);
+    }
+  } catch (err) {
+    console.error('Shared paper PDF export failed:', err);
+    showToast(`PDF 生成失败：${err?.message || '请稍后重试'}`, 4200);
+  } finally {
+    isExportingPdf = false;
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origText;
+    }
+  }
+}
+
 // ---- Tab Switching ----
 function switchTab(tab) {
   activeTab = tab;
@@ -2383,9 +3303,7 @@ function switchTab(tab) {
     renderWrongView();
   } else if (tab === 'builder') {
     floatingBasketOpen = false;
-    syncBuilderConfigInputs();
-    renderSmartKPCheckboxes();
-    renderBuilderBasketAndPreview();
+    renderBuilderSubView();
   }
   renderFloatingBasket();
 }
@@ -2662,8 +3580,14 @@ function bindEvents() {
       const nowWrong = store.toggleWrong(qid);
       showToast(nowWrong ? '★ 已加入错题库' : '已移出错题库');
     } else if (act === 'mastered') {
+      const prevLevel = getCurrentCourseMasteryInfo().rank.level;
       const nowM = store.toggleMastered(qid);
-      showToast(nowM ? '✓ 已标记为掌握' : '已取消掌握标记');
+      const nextInfo = getCurrentCourseMasteryInfo();
+      if (nowM && nextInfo.rank.level > prevLevel) {
+        showToast(`境界晋升！已解锁「${nextInfo.rank.code} ${nextInfo.rank.title}」（${nextInfo.pctDisplay}）`, 3600);
+      } else {
+        showToast(nowM ? '✓ 已标记为掌握' : '已取消掌握标记');
+      }
     } else if (act === 'paper') {
       const added = store.toggleInPaper(q);
       showToast(added ? '+ 已加入组卷篮' : '已从组卷篮移除');
@@ -2703,6 +3627,19 @@ function bindEvents() {
   document.getElementById('wrong-list-container').addEventListener('click', handleCardClick);
   document.getElementById('wrong-list-container').addEventListener('input', handleNoteInput);
   document.getElementById('campus-leaderboard-panel').addEventListener('click', e => {
+    const sortBtn = e.target.closest('[data-rank-sort]');
+    if (sortBtn) {
+      const nextSort = sortBtn.dataset.rankSort === 'duration' ? 'duration' : 'progress';
+      if (nextSort !== studyLeaderboardSort) {
+        studyLeaderboardSort = nextSort;
+        loadStudyLeaderboard(true);
+      }
+      return;
+    }
+    if (e.target.closest('[data-open-user-center]')) {
+      openUserCenterModal();
+      return;
+    }
     if (e.target.id === 'btn-switch-top-freq') {
       knowledgeSubTab = 'top-freq';
       renderKnowledgeSection();
@@ -2718,12 +3655,18 @@ function bindEvents() {
     if (!btn) return;
     knowledgeSubTab = btn.dataset.subtab;
     renderKnowledgeSection();
-    if (knowledgeSubTab === 'top-wrong') loadCampusTopWrong(false);
+    if (knowledgeSubTab === 'study-rank') loadStudyLeaderboard(false);
+    else if (knowledgeSubTab === 'top-wrong') loadCampusTopWrong(false);
   });
 
   document.getElementById('btn-refresh-top-wrong').addEventListener('click', () => {
-    loadCampusTopWrong(true);
-    showToast('已刷新匿名高频错题榜');
+    if (knowledgeSubTab === 'study-rank') {
+      loadStudyLeaderboard(true);
+      showToast('已刷新实时刷题排行榜');
+    } else {
+      loadCampusTopWrong(true);
+      showToast('已刷新匿名高频错题榜');
+    }
   });
 
   document.getElementById('btn-top-to-paper').addEventListener('click', () => {
@@ -2782,8 +3725,14 @@ function bindEvents() {
       showToast(nowW ? '★ 已加入错题库' : '已移出错题库');
       renderPracticeView();
     } else if (e.key.toLowerCase() === 's') {
+      const prevLevel = getCurrentCourseMasteryInfo().rank.level;
       const nowM = store.toggleMastered(q.id);
-      showToast(nowM ? '✓ 已标记掌握' : '已取消掌握标记');
+      const nextInfo = getCurrentCourseMasteryInfo();
+      if (nowM && nextInfo.rank.level > prevLevel) {
+        showToast(`境界晋升！已解锁「${nextInfo.rank.code} ${nextInfo.rank.title}」（${nextInfo.pctDisplay}）`, 3600);
+      } else {
+        showToast(nowM ? '✓ 已标记掌握' : '已取消掌握标记');
+      }
       renderPracticeView();
     } else if (e.key.toLowerCase() === 'p') {
       const added = store.toggleInPaper(q);
@@ -3224,9 +4173,229 @@ function bindEvents() {
   document.getElementById('btn-apply-mobile-filter')?.addEventListener('click', closeMobileFilter);
   document.getElementById('mobile-filter-backdrop')?.addEventListener('click', closeMobileFilter);
 
-  // Export & Save Buttons
-  document.getElementById('btn-export-exam-pdf').addEventListener('click', () => exportExamPDF(false));
-  document.getElementById('btn-export-answer-pdf').addEventListener('click', () => exportExamPDF(true));
+  // Export & Save Buttons (download checks share reminder toggle!)
+  document.getElementById('btn-export-exam-pdf').addEventListener('click', () => handleDownloadExamClick(false));
+  document.getElementById('btn-export-answer-pdf').addEventListener('click', () => handleDownloadExamClick(true));
+
+  // Builder Subtab Switch (自主组卷 & 预览 / 共享试卷库) & Share Controls
+  document.getElementById('builder-subtab-switch')?.addEventListener('click', e => {
+    const btn = e.target.closest('[data-builder-subtab]');
+    if (!btn) return;
+    builderSubTab = btn.dataset.builderSubtab === 'shared' ? 'shared' : 'compose';
+    renderBuilderSubView();
+  });
+
+  document.getElementById('btn-toggle-share-paper')?.addEventListener('click', () => {
+    shareOnDownloadEnabled = !shareOnDownloadEnabled;
+    try {
+      localStorage.setItem('ouc_pde_share_prompt', shareOnDownloadEnabled ? '1' : '0');
+    } catch {}
+    updateShareToggleUI();
+    showToast(
+      shareOnDownloadEnabled
+        ? '已开启「共享本卷」：导出下载 PDF 时将提醒确认是否共享至共享试卷库'
+        : '已关闭「共享本卷」：导出下载时将直接下载、不再提醒共享'
+    );
+  });
+
+  document.getElementById('btn-share-now')?.addEventListener('click', () => {
+    openSharePaperModal({ mode: 'direct', showAnswers: false });
+  });
+
+  document.getElementById('btn-refresh-shared-papers')?.addEventListener('click', () => {
+    loadSharedPapers(true);
+    showToast('已刷新共享试卷库');
+  });
+
+  document.getElementById('shared-sort-switch')?.addEventListener('click', e => {
+    const btn = e.target.closest('[data-shared-sort]');
+    if (!btn) return;
+    sharedPapersSort = btn.dataset.sharedSort || 'newest';
+    loadSharedPapers(true);
+  });
+
+  let sharedSearchTimer = null;
+  document.getElementById('shared-search-input')?.addEventListener('input', e => {
+    clearTimeout(sharedSearchTimer);
+    sharedSearchTimer = setTimeout(() => {
+      sharedPapersSearch = e.target.value || '';
+      renderSharedPapersLibrary();
+    }, 150);
+  });
+
+  document.getElementById('btn-shared-goto-compose')?.addEventListener('click', () => {
+    builderSubTab = 'compose';
+    renderBuilderSubView();
+  });
+
+  document.getElementById('shared-papers-grid')?.addEventListener('click', async e => {
+    if (e.target.closest('[data-sp-goto-compose]')) {
+      builderSubTab = 'compose';
+      renderBuilderSubView();
+      return;
+    }
+    const actBtn = e.target.closest('[data-sp-act]');
+    if (!actBtn) return;
+    const act = actBtn.dataset.spAct;
+    const spId = actBtn.dataset.spId;
+    const paper = (sharedPapers || []).find(x => x.id === spId);
+    if (!paper) return;
+
+    if (act === 'like') {
+      actBtn.disabled = true;
+      try {
+        const res = await toggleSharedPaperLike(paper.id);
+        paper.liked_by_me = Boolean(res.liked);
+        paper.like_count = Number(res.like_count) || 0;
+        renderSharedPapersLibrary();
+      } catch (err) {
+        showToast(`点赞失败：${err?.message || '请稍后重试'}`);
+      } finally {
+        actBtn.disabled = false;
+      }
+      return;
+    }
+
+    if (act === 'load') {
+      const validItems = (Array.isArray(paper.paper_items) ? paper.paper_items : [])
+        .filter(it => QUESTION_BY_ID.has(it.id))
+        .map(it => ({
+          id: it.id,
+          score: Number(it.score) || 10,
+          typeName: it.typeName || QUESTION_BY_ID.get(it.id)?.question_type || '解答题'
+        }));
+      if (!validItems.length) {
+        showToast('该试卷在当前题库中无匹配试题');
+        return;
+      }
+      const nextCfg = {
+        ...makeDefaultHeader(store.getPaperCounter(), ACTIVE_COURSE),
+        ...(paper.paper_config || {}),
+        title: paper.title || paper.paper_config?.title || store.getPaperConfig().title
+      };
+      store.updatePaperConfig(nextCfg);
+      store.setPaperItems(validItems);
+      loadedSharedPaperId = paper.id;
+      loadedSharedPaperKey = getCurrentPaperCompositionKey(validItems, nextCfg.title);
+      builderSubTab = 'compose';
+      renderBuilderSubView();
+      showToast(`已载入「${paper.author_nickname}」共享的试卷，可预览微调或直接导出 PDF！`);
+      return;
+    }
+
+    if (act === 'dl-blank') {
+      await exportSharedPaperDirectPDF(paper, false, actBtn);
+      return;
+    }
+
+    if (act === 'dl-answer') {
+      await exportSharedPaperDirectPDF(paper, true, actBtn);
+      return;
+    }
+
+    if (act === 'delete') {
+      if (!confirm(`确定从共享试卷库中删除「${paper.title}」吗？`)) return;
+      actBtn.disabled = true;
+      try {
+        await deleteSharedPaper(paper.id);
+        sharedPapers = (sharedPapers || []).filter(x => x.id !== paper.id);
+        updateSharedPapersBadge();
+        renderSharedPapersLibrary();
+        showToast('已从共享试卷库删除该试卷');
+      } catch (err) {
+        showToast(`删除失败：${err?.message || '请稍后重试'}`);
+        actBtn.disabled = false;
+      }
+    }
+  });
+
+  // Share Confirmation Modal buttons
+  document.getElementById('btn-cancel-share-modal')?.addEventListener('click', closeSharePaperModal);
+  document.getElementById('btn-confirm-share-no')?.addEventListener('click', () => {
+    const ctx = pendingShareContext;
+    closeSharePaperModal();
+    if (ctx && ctx.mode === 'download') {
+      exportExamPDF(ctx.showAnswers);
+    }
+  });
+  document.getElementById('btn-confirm-share-yes')?.addEventListener('click', async () => {
+    const ctx = pendingShareContext;
+    if (!ctx) return;
+    const titleInp = document.getElementById('input-share-title');
+    const descInp = document.getElementById('input-share-desc');
+    const errEl = document.getElementById('share-modal-error');
+    const yesBtn = document.getElementById('btn-confirm-share-yes');
+    const shareTitle = (titleInp?.value || '').trim();
+    const shareDesc = (descInp?.value || '').trim();
+
+    if (!shareTitle) {
+      if (errEl) {
+        errEl.textContent = '请填写共享试卷名称。';
+        errEl.className = 'uc-nickname-msg error';
+      }
+      titleInp?.focus();
+      return;
+    }
+
+    const basketItems = store.getPaperItems().filter(it => QUESTION_BY_ID.has(it.id));
+    if (!basketItems.length) {
+      closeSharePaperModal();
+      showToast('当前组卷篮为空');
+      return;
+    }
+
+    const cfg = { ...store.getPaperConfig(), title: shareTitle };
+    if (yesBtn) {
+      yesBtn.disabled = true;
+      yesBtn.textContent = '正在共享至试卷库...';
+    }
+    if (errEl) {
+      errEl.textContent = '';
+      errEl.className = 'uc-nickname-msg';
+    }
+
+    try {
+      const created = await publishSharedPaper({
+        courseId: ACTIVE_COURSE.course_id,
+        title: shareTitle,
+        description: shareDesc,
+        paperConfig: cfg,
+        paperItems: basketItems,
+        initialDownloads: ctx.mode === 'download' ? 1 : 0
+      });
+      const compKey = getCurrentPaperCompositionKey(basketItems, store.getPaperConfig().title);
+      if (created?.id) {
+        lastSharedCompositionMap.set(compKey, created.id);
+        lastSharedCompositionMap.set(getCurrentPaperCompositionKey(basketItems, shareTitle), created.id);
+      }
+      if (Array.isArray(sharedPapers)) {
+        sharedPapers = [created, ...sharedPapers.filter(x => x.id !== created.id)];
+      } else {
+        sharedPapers = [created];
+      }
+      updateSharedPapersBadge();
+      closeSharePaperModal();
+      showToast(`已成功共享「${shareTitle}」至共享试卷库！`, 3400);
+
+      if (ctx.mode === 'download') {
+        await exportExamPDF(ctx.showAnswers);
+      } else {
+        builderSubTab = 'shared';
+        renderBuilderSubView();
+      }
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err?.message || '共享失败，请稍后重试。';
+        errEl.className = 'uc-nickname-msg error';
+      }
+      if (yesBtn) {
+        yesBtn.disabled = false;
+        yesBtn.textContent = ctx.mode === 'download'
+          ? `是，共享并下载${ctx.showAnswers ? '蓝字答案' : '空白卷'} PDF`
+          : '确认共享至试卷库';
+      }
+    }
+  });
   document.getElementById('btn-save-advance').addEventListener('click', () => {
     const rec = store.saveCurrentPaperAndAdvance();
     if (!rec) {
@@ -3255,8 +4424,72 @@ function bindEvents() {
   document.getElementById('btn-overleaf-blank').addEventListener('click', () => openInOverleaf(false));
   document.getElementById('btn-overleaf-answer').addEventListener('click', () => openInOverleaf(true));
 
+  // User Center Modal & Nickname Editor
+  document.getElementById('btn-user-center')?.addEventListener('click', () => {
+    openUserCenterModal();
+  });
+
+  document.getElementById('form-update-nickname')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const inp = document.getElementById('input-uc-nickname');
+    const msgEl = document.getElementById('uc-nickname-msg');
+    const saveBtn = document.getElementById('btn-save-nickname');
+    const raw = (inp?.value || '').trim();
+
+    const setMsg = (type, text) => {
+      if (!msgEl) return;
+      msgEl.textContent = text;
+      msgEl.className = `uc-nickname-msg ${type}`;
+    };
+
+    if (!raw || raw.length > 20) {
+      setMsg('error', '昵称长度需在 1–20 个字符之间。');
+      inp?.focus();
+      return;
+    }
+    if (raw.includes('@')) {
+      setMsg('error', '为保护隐私，昵称中不能包含 @ 或邮箱地址。');
+      inp?.focus();
+      return;
+    }
+
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = '保存中...';
+    }
+    setMsg('', '');
+
+    try {
+      const updated = await updateMyNickname(raw);
+      currentUserProfile.nickname = updated?.nickname || raw;
+      currentUserProfile.seq_no = updated?.seq_no ?? currentUserProfile.seq_no;
+      currentUserProfile.is_admin = Boolean(updated?.is_admin ?? currentUserProfile.is_admin);
+      studyLeaderboard = null;
+      sharedPapers = null;
+      updateUserCenterUI();
+      setMsg('success', `昵称已更新为「${currentUserProfile.nickname}」，排行榜与共享试卷库已实时同步！`);
+      showToast(`昵称已修改为「${currentUserProfile.nickname}」`);
+      loadStudyLeaderboard(true);
+    } catch (err) {
+      setMsg('error', err?.message || '昵称保存失败，请稍后重试。');
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = '保存昵称';
+      }
+    }
+  });
+
+  document.getElementById('btn-uc-goto-rank')?.addEventListener('click', () => {
+    document.getElementById('modal-user-center')?.classList.remove('open');
+    knowledgeSubTab = 'study-rank';
+    switchTab('knowledge');
+    loadStudyLeaderboard(true);
+  });
+
   // Backup / Restore Modal
   document.getElementById('btn-backup-modal').addEventListener('click', () => {
+    document.getElementById('modal-user-center')?.classList.remove('open');
     document.getElementById('modal-backup').classList.add('open');
   });
   document.getElementById('btn-export-backup').addEventListener('click', () => {
@@ -3304,6 +4537,10 @@ function bindEvents() {
   document.getElementById('btn-open-changelog')?.addEventListener('click', () => {
     openChangelogModal({ force: true });
   });
+  document.getElementById('btn-uc-open-changelog')?.addEventListener('click', () => {
+    document.getElementById('modal-user-center')?.classList.remove('open');
+    openChangelogModal({ force: true });
+  });
   document.getElementById('btn-backup-open-changelog')?.addEventListener('click', () => {
     document.getElementById('modal-backup')?.classList.remove('open');
     openChangelogModal({ force: true });
@@ -3318,7 +4555,7 @@ function bindEvents() {
     });
   });
   document.querySelectorAll('.modal-backdrop').forEach(bg => {
-    if (bg.id === 'modal-course-unlock' || bg.id === 'modal-changelog') return;
+    if (bg.id === 'modal-course-unlock' || bg.id === 'modal-changelog' || bg.id === 'modal-share-paper-confirm') return;
     bg.addEventListener('click', e => {
       if (e.target === bg) bg.classList.remove('open');
     });
@@ -3328,8 +4565,9 @@ function bindEvents() {
     updateGlobalStats();
   });
 
-  // Sign out button (clears in-memory password-gated courses immediately!)
+  // Sign out button (inside User Center; clears in-memory password-gated courses immediately!)
   document.getElementById('btn-sign-out').addEventListener('click', async () => {
+    document.getElementById('modal-user-center')?.classList.remove('open');
     const sb = getSupabase();
     await sb.auth.signOut();
     handleSignedOut('您已安全退出登录。');
@@ -3356,14 +4594,29 @@ function bindEvents() {
           ? '个人进度已云端同步 · 题库命中本地版本缓存（秒开省流量）'
           : '错题库、笔记与历史模拟试卷已同步至你的海大邮箱账号');
       campusTopWrong = null;
+      studyLeaderboard = null;
+      const ucOpen = document.getElementById('modal-user-center')?.classList.contains('open');
+      if ((activeTab === 'knowledge' && knowledgeSubTab === 'study-rank') || ucOpen) {
+        loadStudyLeaderboard(true);
+      }
     }
   });
 }
 
 function handleSignedOut(notice = '') {
+  stopStudyTimeTracker();
   activeUserId = null;
   bankLoaded = false;
   floatingBasketOpen = false;
+  studyLeaderboard = null;
+  sharedPapers = null;
+  lastSharedCompositionMap.clear();
+  loadedSharedPaperId = null;
+  loadedSharedPaperKey = null;
+  pendingShareContext = null;
+  currentUserProfile = { nickname: '小七仔', seq_no: null, is_admin: false, course_study_seconds: {}, email: '' };
+  document.getElementById('modal-user-center')?.classList.remove('open');
+  document.getElementById('modal-share-paper-confirm')?.classList.remove('open');
   document.getElementById('floating-basket-root')?.classList.add('hidden');
   clearUnlockedCourseMemory();
   ALL_PAPERS = [];
@@ -3390,6 +4643,7 @@ async function handleSignedIn(session) {
   }
 
   activeUserId = user.id;
+  currentUserProfile.email = user.email || '';
   showMainAppShell(user.email);
 
   const contentEl = document.getElementById('practice-content');
@@ -3402,11 +4656,26 @@ async function handleSignedIn(session) {
   `;
 
   try {
-    const [, , catalog] = await Promise.all([
+    const [, , catalog, profile] = await Promise.all([
       waitForKatex(2500),
       store.bindUser(user.id),
-      fetchCourseCatalog()
+      fetchCourseCatalog(),
+      fetchMyUserProfile().catch(err => {
+        console.warn('Profile bootstrap warning:', err);
+        return null;
+      })
     ]);
+    if (profile) {
+      currentUserProfile = {
+        nickname: profile.nickname || '小七仔',
+        seq_no: profile.seq_no ?? null,
+        is_admin: Boolean(profile.is_admin),
+        course_study_seconds: (profile.course_study_seconds && typeof profile.course_study_seconds === 'object')
+          ? profile.course_study_seconds
+          : {},
+        email: user.email || ''
+      };
+    }
     COURSE_CATALOG = catalog;
     const defaultCourse = COURSE_CATALOG.find(c => c.is_default) || COURSE_CATALOG[0];
 
@@ -3417,6 +4686,8 @@ async function handleSignedIn(session) {
 
     await activateCourse(defaultCourse);
     bankLoaded = true;
+    startStudyTimeTracker();
+    updateUserCenterUI();
     renderFloatingBasket();
     checkLocalLatexServer();
 
