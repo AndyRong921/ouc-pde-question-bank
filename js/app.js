@@ -11,14 +11,14 @@
  * - Dark Mode (preserving pure white A4 paper & blue answers), Cloud Sync, Campus Anonymous Top 20
  */
 
-import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229h';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229h';
-import { makeDefaultHeader, store } from './store.js?v=20261229h';
-import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229h';
-import { generateDirectExamPdfBlob, generatePersonalNotesPdfBlob } from './pdfExporter.js?v=20261229h';
-import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229h';
-import { getCourseNotedQuestions, renderPersonalNotesView } from './personalNotes.js?v=20261229h';
-import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229h';
+import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229i';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229i';
+import { makeDefaultHeader, store } from './store.js?v=20261229i';
+import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229i';
+import { generateDirectExamPdfBlob, generatePersonalNotesPdfBlob } from './pdfExporter.js?v=20261229i';
+import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229i';
+import { getCourseNotedQuestions, renderPersonalNotesView } from './personalNotes.js?v=20261229i';
+import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229i';
 import {
   clearUnlockedCourseMemory,
   fetchCourseCatalog,
@@ -28,14 +28,14 @@ import {
   getUnlockedCourseFromMemory,
   isValidOucEmail,
   unlockPasswordCourse
-} from './supabaseClient.js?v=20261229h';
+} from './supabaseClient.js?v=20261229i';
 import {
   initAuthUI,
   openPasswordResetModal,
   showAuthChecking,
   showAuthPortal,
   showMainAppShell
-} from './authUI.js?v=20261229h';
+} from './authUI.js?v=20261229i';
 
 const LOCAL_LATEX_URL = 'http://127.0.0.1:8765';
 const PAGE_SIZE = 15;
@@ -557,7 +557,7 @@ function getFilteredQuestions() {
     if (filterState.chapter !== 'ALL' && q.chapter !== filterState.chapter) return false;
     if (filterState.kp !== 'ALL' && !(q.knowledge_points || []).includes(filterState.kp)) return false;
 
-    if (filterState.status === 'UNMASTERED' && store.isMastered(q.id)) return false;
+    if (filterState.status === 'UNMARKED' && (store.isMastered(q.id) || store.isWrong(q.id))) return false;
     if (filterState.status === 'MASTERED' && !store.isMastered(q.id)) return false;
     if (filterState.status === 'WRONG' && !store.isWrong(q.id)) return false;
     if (filterState.status === 'AI_COMPLETED' && q.answer_source !== 'ai_completed') return false;

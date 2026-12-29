@@ -9,12 +9,16 @@ export const SUPABASE_URL = 'https://qqbmjyumhixogbbandzc.supabase.co';
 export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_56kK-c9Rv4k9GfDPEixsBg_vdLJU58m';
 export const ALLOWED_DOMAIN = 'stu.ouc.edu.cn';
 
-const OUC_EMAIL_REGEX = /^[a-z0-9._%+-]+@stu\.ouc\.edu\.cn$/i;
+const OUC_EMAIL_REGEX = /^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?@stu\.ouc\.edu\.cn$/i;
 const OUC_STUDENT_ID_EMAIL_REGEX = /^\d+@stu\.ouc\.edu\.cn$/i;
 const REMEMBER_PREF_KEY = 'ouc_pde_keep_signed_in';
 
 export const STUDENT_ID_EMAIL_ERROR =
   '根据中国海洋大学网信中心规定，学号邮箱无法收到校外邮件，请使用别名邮箱';
+export const INVALID_EMAIL_FORMAT_ERROR =
+  '邮箱填写有误，请填写正确有效的海大别名邮箱（@stu.ouc.edu.cn）。';
+export const EMAIL_SEND_FAILED_ERROR =
+  '邮件未能发出，邮箱填写有误或该邮箱不存在，请填写正确有效的邮箱（海大别名邮箱 @stu.ouc.edu.cn）。';
 
 let _client = null;
 
@@ -113,7 +117,11 @@ export function normalizeOucEmail(rawInput) {
 }
 
 export function isValidOucEmail(email) {
-  return OUC_EMAIL_REGEX.test(String(email || '').trim().toLowerCase());
+  const s = String(email || '').trim().toLowerCase();
+  if (!OUC_EMAIL_REGEX.test(s)) return false;
+  const localPart = s.split('@')[0] || '';
+  if (localPart.includes('..')) return false;
+  return true;
 }
 
 export function isStudentIdOucEmail(email) {
@@ -126,35 +134,87 @@ export function getAppRedirectUrl() {
 
 /**
  * Translate common Supabase Auth errors into clear Chinese hints.
+ * Strictly distinguishes student-ID emails (OUC network policy) from mistyped/undeliverable emails.
  */
-export function formatAuthError(err) {
-  if (!err) return '发生未知错误，请稍后重试';
+export function formatAuthError(err, { isEmailSend = false } = {}) {
+  if (!err) return isEmailSend ? EMAIL_SEND_FAILED_ERROR : '发生未知错误，请稍后重试';
   const msg = String(err.message || err.error_description || err);
+  const code = String(err.code || '').toLowerCase();
+
+  // 1. OUC Student-ID email (kept strictly separate!)
   if (msg.includes('学号邮箱') || msg.includes('网信中心')) {
     return STUDENT_ID_EMAIL_ERROR;
   }
+
+  // 2. Non-OUC domain
   if (msg.includes('仅支持中国海洋大学') || msg.includes('stu.ouc.edu.cn')) {
-    return '仅限中国海洋大学学生邮箱（@stu.ouc.edu.cn）注册使用！';
+    return INVALID_EMAIL_FORMAT_ERROR;
   }
+
+  // 3. Rate limiting (not an invalid email)
+  if (
+    /rate limit|too many requests|over_email_send_rate_limit|can only request this after/i.test(msg) ||
+    code === 'over_email_send_rate_limit'
+  ) {
+    return '邮件发送过于频繁，请稍等片刻后再试；已注册同学请直接使用「密码登录」。';
+  }
+
+  // 4. Standard login / OTP / password errors
   if (/invalid login credentials/i.test(msg)) {
     return '邮箱或密码错误，请检查后重试（未注册请先切换至「邮箱注册」）。';
   }
   if (/email not confirmed/i.test(msg)) {
-    return '该邮箱尚未完成验证，请查收海大校园邮箱中的验证码或确认链接。';
+    return '该邮箱尚未完成验证，请查收海大校园邮箱中的验证码或确认链接（若从未收到邮件，请核对邮箱是否拼写有误）。';
   }
   if (/user already registered/i.test(msg)) {
     return '该海大邮箱已经注册过账号，请直接切换至「密码登录」或「免密登录」。';
   }
-  if (/rate limit|too many requests|over_email_send_rate_limit/i.test(msg)) {
-    return '邮件发送过于频繁（免费默认发信每小时限额较低），请稍后再试；已注册同学请直接使用「密码登录」。';
-  }
-  if (/token has expired|otp_expired|invalid token/i.test(msg)) {
+  if (/token has expired|otp_expired|invalid token|one-time token not found/i.test(msg)) {
     return '验证码无效或已过期，请重新获取验证码后再试。';
   }
   if (/password should be at least/i.test(msg)) {
     return '密码长度至少需要 6 位字符。';
   }
+  if (/new password should be different/i.test(msg)) {
+    return '新密码不能与旧密码相同，请更换其他密码。';
+  }
+
+  // 5. Network offline
+  if (/failed to fetch|networkerror|load failed/i.test(msg)) {
+    return '网络连接异常，请检查网络后重试。';
+  }
+
+  // 6. Any email validation, SMTP rejection, bounce, or mail-sending failure
+  if (
+    isEmailSend ||
+    code === 'email_address_invalid' ||
+    code === 'unexpected_failure' ||
+    /error sending|unable to validate email|invalid email|email.*invalid|smtp|550|553|554|bounce|rejected|mailbox|recipient|user unknown|failed to send|not sent|mail/i.test(
+      msg
+    )
+  ) {
+    return EMAIL_SEND_FAILED_ERROR;
+  }
+
   return msg;
+}
+
+/**
+ * Query server-side Resend webhook delivery status for the active email attempt.
+ * Returns { status: 'delivered' | 'bounced' | 'failed' | 'delayed', reason, event_at } or null.
+ */
+export async function checkEmailDeliveryStatus(email, sinceIso) {
+  try {
+    const sb = getSupabase();
+    const { data, error } = await sb.rpc('check_email_delivery_status', {
+      p_email: String(email || '').trim().toLowerCase(),
+      p_since: sinceIso || new Date(Date.now() - 5 * 60 * 1000).toISOString()
+    });
+    if (error || !Array.isArray(data) || !data.length) return null;
+    return data[0] || null;
+  } catch {
+    return null;
+  }
 }
 
 /**

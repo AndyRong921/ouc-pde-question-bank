@@ -14,8 +14,8 @@
  * regardless of Light / Eye-Care Green / Dark UI theme.
  */
 
-import { renderPaginatedExam } from './examPreview.js?v=20261229h';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229h';
+import { renderPaginatedExam } from './examPreview.js?v=20261229i';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229i';
 
 const SCRIPT_SOURCES = {
   jspdf: [

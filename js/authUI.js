@@ -8,23 +8,86 @@
  */
 
 import {
-  ALLOWED_DOMAIN,
+  checkEmailDeliveryStatus,
+  EMAIL_SEND_FAILED_ERROR,
   formatAuthError,
   getAppRedirectUrl,
   getKeepSignedInPref,
   getSupabase,
+  INVALID_EMAIL_FORMAT_ERROR,
   isStudentIdOucEmail,
   isValidOucEmail,
   normalizeOucEmail,
   setKeepSignedInPref,
   STUDENT_ID_EMAIL_ERROR
-} from './supabaseClient.js?v=20261229h';
+} from './supabaseClient.js?v=20261229i';
 
 let authMode = 'register'; // 'register' | 'login' | 'otp'
 let pendingVerifyEmail = '';
 let pendingVerifyType = 'signup'; // 'signup' | 'email'
 let resendCountdown = 0;
 let resendTimer = null;
+let deliveryWatchTimer = null;
+let deliveryWatchSeq = 0;
+
+function stopDeliveryWatch() {
+  deliveryWatchSeq++;
+  clearInterval(deliveryWatchTimer);
+  deliveryWatchTimer = null;
+}
+
+/**
+ * Poll server-recorded Resend delivery/bounce events right after sending a verification
+ * or reset email. If Resend receives a hard bounce / failure from the OUC mail server,
+ * immediately alert the user that the email address is invalid and return to edit mode.
+ */
+function startDeliveryWatch(email, sentAtIso, { returnToFormOnBounce = true, inputId = 'reg-email' } = {}) {
+  stopDeliveryWatch();
+  const seq = ++deliveryWatchSeq;
+  let attempts = 0;
+  const MAX_ATTEMPTS = 18; // ~45 seconds at 2.5s interval
+
+  const checkOnce = async () => {
+    if (seq !== deliveryWatchSeq) return;
+    attempts++;
+    const ev = await checkEmailDeliveryStatus(email, sentAtIso);
+    if (seq !== deliveryWatchSeq) return;
+
+    if (ev && (ev.status === 'bounced' || ev.status === 'failed')) {
+      stopDeliveryWatch();
+      if (returnToFormOnBounce) {
+        document.getElementById('auth-verify-step')?.classList.add('hidden');
+        document.getElementById('auth-primary-forms')?.classList.remove('hidden');
+        const inp = document.getElementById(inputId);
+        if (inp) {
+          inp.focus();
+          inp.select();
+        }
+      }
+      setAlert('error', EMAIL_SEND_FAILED_ERROR);
+      return;
+    }
+
+    if (ev && ev.status === 'delivered') {
+      stopDeliveryWatch();
+      const verifyStep = document.getElementById('auth-verify-step');
+      if (verifyStep && !verifyStep.classList.contains('hidden')) {
+        setAlert(
+          'success',
+          `验证邮件已成功送达 ${email} 所在海大邮箱服务器！请查收邮件中的 8 位验证码（如未看到请留意垃圾箱），或直接点击确认链接。`
+        );
+      }
+      return;
+    }
+
+    if (attempts >= MAX_ATTEMPTS) {
+      stopDeliveryWatch();
+    }
+  };
+
+  deliveryWatchTimer = setInterval(checkOnce, 2500);
+  setTimeout(checkOnce, 1800);
+}
 
 function setAlert(type, message) {
   const el = document.getElementById('auth-alert');
@@ -67,6 +130,7 @@ function startResendCooldown(seconds = 60) {
 }
 
 function switchAuthMode(mode) {
+  stopDeliveryWatch();
   authMode = mode;
   setAlert('', '');
   document.getElementById('auth-verify-step').classList.add('hidden');
@@ -80,7 +144,7 @@ function switchAuthMode(mode) {
   document.getElementById('form-otp').classList.toggle('hidden', mode !== 'otp');
 }
 
-function openVerifyStep(email, type, infoMsg) {
+function openVerifyStep(email, type, infoMsg, sentAtIso, inputId) {
   pendingVerifyEmail = email;
   pendingVerifyType = type;
   document.getElementById('auth-primary-forms').classList.add('hidden');
@@ -89,6 +153,7 @@ function openVerifyStep(email, type, infoMsg) {
   document.getElementById('input-otp-code').value = '';
   setAlert('success', infoMsg);
   startResendCooldown(60);
+  startDeliveryWatch(email, sentAtIso, { returnToFormOnBounce: true, inputId });
   setTimeout(() => document.getElementById('input-otp-code').focus(), 80);
 }
 
@@ -99,12 +164,13 @@ function readAndValidateEmail(inputId) {
     setAlert('error', '请输入你的中国海洋大学学生别名邮箱（@stu.ouc.edu.cn）。');
     return null;
   }
-  if (!isValidOucEmail(email)) {
-    setAlert('error', `仅支持 @${ALLOWED_DOMAIN} 结尾的海大校园邮箱注册与登录，你输入的是：${email}`);
-    return null;
-  }
+  // Check student-ID email first so it ALWAYS shows the dedicated OUC network-center notice
   if (isStudentIdOucEmail(email)) {
     setAlert('error', STUDENT_ID_EMAIL_ERROR);
+    return null;
+  }
+  if (!isValidOucEmail(email)) {
+    setAlert('error', INVALID_EMAIL_FORMAT_ERROR);
     return null;
   }
   return email;
@@ -129,6 +195,7 @@ export function showAuthPortal(notice = '') {
 }
 
 export function showMainAppShell(userEmail) {
+  stopDeliveryWatch();
   document.getElementById('auth-screen').classList.add('hidden');
   document.getElementById('app-shell').classList.remove('hidden');
   const emailPill = document.getElementById('topbar-user-email');
@@ -176,6 +243,7 @@ export function initAuthUI({ onSignedIn }) {
     }
 
     setLoading('btn-reg-submit', true, '发送验证邮件并注册', '正在发送验证邮件...');
+    const sentAtIso = new Date(Date.now() - 5000).toISOString();
     try {
       const sb = getSupabase();
       const { data, error } = await sb.auth.signUp({
@@ -186,7 +254,7 @@ export function initAuthUI({ onSignedIn }) {
         }
       });
       if (error) {
-        setAlert('error', formatAuthError(error));
+        setAlert('error', formatAuthError(error, { isEmailSend: true }));
         return;
       }
       // If email confirmations are off (immediate session), proceed directly
@@ -202,10 +270,12 @@ export function initAuthUI({ onSignedIn }) {
       openVerifyStep(
         email,
         'signup',
-        `验证邮件已发送至 ${email}！请打开海大校园邮箱（如未看到请留意垃圾箱）：输入邮件中的 8 位验证码，或直接点击邮件中的确认链接即可完成注册。`
+        `验证邮件已提交发送至 ${email}，请打开海大校园邮箱（如未看到请留意垃圾箱）：输入邮件中的 8 位验证码，或直接点击确认链接完成注册。`,
+        sentAtIso,
+        'reg-email'
       );
     } catch (err) {
-      setAlert('error', formatAuthError(err));
+      setAlert('error', formatAuthError(err, { isEmailSend: true }));
     } finally {
       setLoading('btn-reg-submit', false, '发送验证邮件并注册', '正在发送验证邮件...');
     }
@@ -246,18 +316,20 @@ export function initAuthUI({ onSignedIn }) {
     setAlert('', '');
     const email = readAndValidateEmail('login-email');
     if (!email) return;
+    const sentAtIso = new Date(Date.now() - 5000).toISOString();
     try {
       const sb = getSupabase();
       const { error } = await sb.auth.resetPasswordForEmail(email, {
         redirectTo: getAppRedirectUrl()
       });
       if (error) {
-        setAlert('error', formatAuthError(error));
+        setAlert('error', formatAuthError(error, { isEmailSend: true }));
         return;
       }
-      setAlert('success', `密码重置邮件已发送至 ${email}，请查收海大校园邮箱并点击链接设置新密码。`);
+      setAlert('success', `密码重置邮件已提交发送至 ${email}，请查收海大校园邮箱并点击链接设置新密码。`);
+      startDeliveryWatch(email, sentAtIso, { returnToFormOnBounce: false, inputId: 'login-email' });
     } catch (err) {
-      setAlert('error', formatAuthError(err));
+      setAlert('error', formatAuthError(err, { isEmailSend: true }));
     }
   });
 
@@ -269,6 +341,7 @@ export function initAuthUI({ onSignedIn }) {
     if (!email) return;
 
     setLoading('btn-otp-send', true, '发送登录验证码', '正在发送...');
+    const sentAtIso = new Date(Date.now() - 5000).toISOString();
     try {
       const sb = getSupabase();
       const { error } = await sb.auth.signInWithOtp({
@@ -279,16 +352,18 @@ export function initAuthUI({ onSignedIn }) {
         }
       });
       if (error) {
-        setAlert('error', formatAuthError(error));
+        setAlert('error', formatAuthError(error, { isEmailSend: true }));
         return;
       }
       openVerifyStep(
         email,
         'email',
-        `登录验证邮件已发送至 ${email}！请输入邮件中的 8 位数字验证码，或直接点击邮件中的登录链接。`
+        `登录验证邮件已提交发送至 ${email}，请输入邮件中的 8 位数字验证码，或直接点击邮件中的登录链接。`,
+        sentAtIso,
+        'otp-email'
       );
     } catch (err) {
-      setAlert('error', formatAuthError(err));
+      setAlert('error', formatAuthError(err, { isEmailSend: true }));
     } finally {
       setLoading('btn-otp-send', false, '发送登录验证码', '正在发送...');
     }
@@ -345,6 +420,7 @@ export function initAuthUI({ onSignedIn }) {
       return;
     }
     setAlert('', '');
+    const sentAtIso = new Date(Date.now() - 5000).toISOString();
     try {
       const sb = getSupabase();
       let errObj = null;
@@ -363,13 +439,17 @@ export function initAuthUI({ onSignedIn }) {
         errObj = error;
       }
       if (errObj) {
-        setAlert('error', formatAuthError(errObj));
+        setAlert('error', formatAuthError(errObj, { isEmailSend: true }));
         return;
       }
-      setAlert('success', `已重新向 ${pendingVerifyEmail} 发送验证邮件，请查收！`);
+      setAlert('success', `已重新向 ${pendingVerifyEmail} 提交发送验证邮件，请查收！`);
       startResendCooldown(60);
+      startDeliveryWatch(pendingVerifyEmail, sentAtIso, {
+        returnToFormOnBounce: true,
+        inputId: pendingVerifyType === 'signup' ? 'reg-email' : 'otp-email'
+      });
     } catch (err) {
-      setAlert('error', formatAuthError(err));
+      setAlert('error', formatAuthError(err, { isEmailSend: true }));
     }
   });
 
@@ -395,7 +475,7 @@ export function initAuthUI({ onSignedIn }) {
         msgEl.style.color = 'var(--rose-600)';
         return;
       }
-      msgEl.textContent = '✅ 新密码设置成功！';
+      msgEl.textContent = '新密码设置成功！';
       msgEl.style.color = 'var(--green-600)';
       setTimeout(() => {
         document.getElementById('modal-reset-password').classList.remove('open');
