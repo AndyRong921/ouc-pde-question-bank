@@ -128,7 +128,7 @@ let filterState = {
   paper: 'ALL',
   status: 'ALL',
   chapter: 'ALL',
-  kp: 'ALL',
+  kps: [],
   dedupe: false,
   shuffle: false
 };
@@ -586,7 +586,7 @@ async function activateCourse(courseMeta, { preloadedRecord = null, forceRefresh
   // Reset per-view filters & expanded state cleanly when changing course
   filterState = {
     search: '', type: 'ALL', mode: 'ALL', paper: 'ALL', status: 'ALL',
-    chapter: 'ALL', kp: 'ALL', dedupe: false, shuffle: false
+    chapter: 'ALL', kps: [], dedupe: false, shuffle: false
   };
   wrongFilter = { chapter: 'ALL', type: 'ALL' };
   smartSelectedKPs.clear();
@@ -715,7 +715,10 @@ function getFilteredQuestions() {
       return false;
     }
     if (filterState.chapter !== 'ALL' && q.chapter !== filterState.chapter) return false;
-    if (filterState.kp !== 'ALL' && !(q.knowledge_points || []).includes(filterState.kp)) return false;
+    if (filterState.kps.length) {
+      const qKps = q.knowledge_points || [];
+      if (!filterState.kps.every(k => qKps.includes(k))) return false;
+    }
 
     if (filterState.status === 'UNMARKED' && (store.isMastered(q.id) || store.isWrong(q.id))) return false;
     if (filterState.status === 'MASTERED' && !store.isMastered(q.id)) return false;
@@ -1713,7 +1716,7 @@ function initSummaryEvents() {
       filterState.paper = q.paper_id;
       filterState.status = 'ALL';
       filterState.chapter = 'ALL';
-      filterState.kp = 'ALL';
+      filterState.kps = [];
       openNoteIds.add(qid);
       currentPage = 1;
       const sInp = document.getElementById('filter-search');
@@ -1752,7 +1755,7 @@ function initSummaryEvents() {
       filterState.paper = 'ALL';
       filterState.status = 'ALL';
       filterState.chapter = 'ALL';
-      filterState.kp = kp;
+      filterState.kps = [kp];
       currentPage = 1;
       const sInp = document.getElementById('filter-search');
       if (sInp) sInp.value = '';
@@ -1998,9 +2001,9 @@ function renderFilterSidebar() {
 
   const treeWrap = document.getElementById('filter-kp-tree');
   treeWrap.innerHTML = CHAPTER_KP_TREE.map(ch => {
-    const chActive = filterState.chapter === ch.chapter && filterState.kp === 'ALL';
+    const chActive = filterState.chapter === ch.chapter && filterState.kps.length === 0;
     const subHtml = ch.kps.map(kp => `
-      <button class="kp-item-btn ${filterState.kp === kp.name ? 'active' : ''}" data-kp="${escapeHtml(kp.name)}">
+      <button class="kp-item-btn ${filterState.kps.includes(kp.name) ? 'active' : ''}" data-kp="${escapeHtml(kp.name)}">
         <span>${escapeHtml(kp.name)}</span>
         <span class="kp-cnt">${kp.count}</span>
       </button>
@@ -2130,7 +2133,10 @@ function buildQuestionCardHTML(q, displayIndex) {
     : '';
 
   const kpBadges = (q.knowledge_points || [])
-    .map(kp => `<span class="badge badge-kp" data-jump-kp="${escapeHtml(kp)}" title="点击按此知识点专项练习"># ${escapeHtml(kp)}</span>`)
+    .map(kp => {
+      const isActiveKp = filterState.kps.includes(kp);
+      return `<span class="badge badge-kp ${isActiveKp ? 'active' : ''}" data-jump-kp="${escapeHtml(kp)}" title="${isActiveKp ? '已加入顶部筛选，点击可取消此知识点筛选' : '点击按此知识点筛选（支持叠加与顶部单独移除）'}"># ${escapeHtml(kp)}${isActiveKp ? ' ×' : ''}</span>`;
+    })
     .join('');
 
   const sectionLabel = q.section_label ? `${q.section_label} · ` : '';
@@ -2242,25 +2248,56 @@ function renderPracticeView() {
   const filtered = getFilteredQuestions();
   document.getElementById('filtered-count').textContent = String(filtered.length);
 
-  const pills = [];
-  if (filterState.type !== 'ALL') pills.push(`题型：${filterState.type}`);
-  if (filterState.mode === 'theory') pills.push('题类：理论题');
-  else if (filterState.mode === 'code') pills.push('题类：代码题');
-  if (filterState.paper !== 'ALL') {
-    pills.push(`试卷：${formatActivePaperFilterLabel(filterState.paper)}`);
+  const statusLabelMap = {
+    UNMARKED: '仅看未标记',
+    MASTERED: '仅看已掌握',
+    WRONG: '仅看错题库',
+    AI_COMPLETED: 'AI 补全解答',
+    OFFICIAL_FIXED: '已勘误原答案'
+  };
+  const activeChips = [];
+  if (filterState.type !== 'ALL') {
+    activeChips.push({ kind: 'type', label: `题型：${filterState.type}`, tone: 'type' });
   }
-  if (filterState.chapter !== 'ALL') pills.push(`章节：${filterState.chapter}`);
-  if (filterState.kp !== 'ALL') pills.push(`知识点：${filterState.kp}`);
-  document.getElementById('active-filter-pills').innerHTML = pills
-    .map(p => `<span class="badge badge-type">${escapeHtml(p)}</span>`)
-    .join('');
+  if (filterState.mode === 'theory') {
+    activeChips.push({ kind: 'mode', label: '题类：理论题', tone: 'mode' });
+  } else if (filterState.mode === 'code') {
+    activeChips.push({ kind: 'mode', label: '题类：代码题', tone: 'mode' });
+  }
+  if (filterState.paper !== 'ALL') {
+    activeChips.push({ kind: 'paper', label: `试卷：${formatActivePaperFilterLabel(filterState.paper)}`, tone: 'paper' });
+  }
+  if (filterState.chapter !== 'ALL') {
+    activeChips.push({ kind: 'chapter', label: `章节：${filterState.chapter}`, tone: 'chapter' });
+  }
+  filterState.kps.forEach(kp => {
+    activeChips.push({ kind: 'kp', value: kp, label: `# ${kp}`, tone: 'kp' });
+  });
+  if (filterState.status !== 'ALL') {
+    activeChips.push({ kind: 'status', label: `状态：${statusLabelMap[filterState.status] || filterState.status}`, tone: 'status' });
+  }
+  if (filterState.search.trim()) {
+    activeChips.push({ kind: 'search', label: `搜索：${filterState.search.trim()}`, tone: 'search' });
+  }
+
+  const pillsHtml = activeChips
+    .map(c => `
+      <button type="button" class="active-filter-chip tone-${c.tone}" data-remove-filter="${c.kind}" data-remove-val="${escapeHtml(c.value || '')}" title="点击单独移除此筛选条件">
+        <span class="afc-label">${escapeHtml(c.label)}</span>
+        <span class="afc-x" aria-label="移除">×</span>
+      </button>
+    `)
+    .join('')
+    + (activeChips.length >= 2
+      ? `<button type="button" class="active-filter-clear-all" data-remove-filter="all">清空筛选</button>`
+      : '');
+  document.getElementById('active-filter-pills').innerHTML = pillsHtml;
 
   const mBadge = document.getElementById('mobile-filter-badge');
   const mApplyBtn = document.getElementById('btn-apply-mobile-filter');
   if (mBadge) {
-    if (pills.length > 0 || filterState.status !== 'ALL' || filterState.search.trim()) {
-      const cnt = pills.length + (filterState.status !== 'ALL' ? 1 : 0) + (filterState.search.trim() ? 1 : 0);
-      mBadge.textContent = `(${cnt})`;
+    if (activeChips.length > 0) {
+      mBadge.textContent = `(${activeChips.length})`;
       mBadge.classList.remove('hidden');
     } else {
       mBadge.classList.add('hidden');
@@ -3823,7 +3860,11 @@ function bindEvents() {
     const chBtn = e.target.closest('[data-chapter]');
     if (kpBtn) {
       const kp = kpBtn.dataset.kp;
-      filterState.kp = filterState.kp === kp ? 'ALL' : kp;
+      if (filterState.kps.includes(kp)) {
+        filterState.kps = filterState.kps.filter(x => x !== kp);
+      } else {
+        filterState.kps = [...filterState.kps, kp];
+      }
       filterState.chapter = 'ALL';
       currentPage = 1;
       focusIndex = 0;
@@ -3832,7 +3873,7 @@ function bindEvents() {
     } else if (chBtn) {
       const ch = chBtn.dataset.chapter;
       filterState.chapter = filterState.chapter === ch ? 'ALL' : ch;
-      filterState.kp = 'ALL';
+      filterState.kps = [];
       currentPage = 1;
       focusIndex = 0;
       renderFilterSidebar();
@@ -3840,10 +3881,51 @@ function bindEvents() {
     }
   });
 
+  // Remove individual active filter chips (including each single # KP!) directly from top bar
+  document.getElementById('active-filter-pills')?.addEventListener('click', e => {
+    const btn = e.target.closest('[data-remove-filter]');
+    if (!btn) return;
+    const kind = btn.dataset.removeFilter;
+    const val = btn.dataset.removeVal || '';
+    if (kind === 'all') {
+      filterState = {
+        search: '', type: 'ALL', mode: 'ALL', paper: 'ALL', status: 'ALL',
+        chapter: 'ALL', kps: [], dedupe: false, shuffle: false
+      };
+      expandedPaperFolders.clear();
+      document.getElementById('filter-search').value = '';
+      document.getElementById('filter-status-select').value = 'ALL';
+      document.getElementById('toggle-dedupe').checked = false;
+      document.getElementById('toggle-shuffle').checked = false;
+    } else if (kind === 'type') {
+      filterState.type = 'ALL';
+    } else if (kind === 'mode') {
+      filterState.mode = 'ALL';
+    } else if (kind === 'paper') {
+      filterState.paper = 'ALL';
+    } else if (kind === 'chapter') {
+      filterState.chapter = 'ALL';
+    } else if (kind === 'kp') {
+      filterState.kps = filterState.kps.filter(x => x !== val);
+    } else if (kind === 'status') {
+      filterState.status = 'ALL';
+      const stSel = document.getElementById('filter-status-select');
+      if (stSel) stSel.value = 'ALL';
+    } else if (kind === 'search') {
+      filterState.search = '';
+      const sInp = document.getElementById('filter-search');
+      if (sInp) sInp.value = '';
+    }
+    currentPage = 1;
+    focusIndex = 0;
+    renderFilterSidebar();
+    renderPracticeView();
+  });
+
   document.getElementById('btn-reset-filters').addEventListener('click', () => {
     filterState = {
       search: '', type: 'ALL', mode: 'ALL', paper: 'ALL', status: 'ALL',
-      chapter: 'ALL', kp: 'ALL', dedupe: false, shuffle: false
+      chapter: 'ALL', kps: [], dedupe: false, shuffle: false
     };
     expandedPaperFolders.clear();
     document.getElementById('filter-search').value = '';
@@ -3919,15 +4001,21 @@ function bindEvents() {
       return;
     }
 
-    // Jump by clicking KP badge
+    // Toggle # KP filter tag directly from any question card (supports stacking & individual removal)
     const kpTag = e.target.closest('[data-jump-kp]');
     if (kpTag) {
-      filterState.kp = kpTag.dataset.jumpKp;
-      filterState.chapter = 'ALL';
+      const kp = kpTag.dataset.jumpKp;
+      if (filterState.kps.includes(kp)) {
+        filterState.kps = filterState.kps.filter(x => x !== kp);
+      } else {
+        filterState.kps = [...filterState.kps, kp];
+        filterState.chapter = 'ALL';
+      }
       currentPage = 1;
       focusIndex = 0;
       renderFilterSidebar();
-      switchTab('practice');
+      if (activeTab !== 'practice') switchTab('practice');
+      else renderPracticeView();
       return;
     }
 
@@ -4183,7 +4271,7 @@ function bindEvents() {
     // 3. Jump to practice filtered to a specific KP leaf
     const pracKp = e.target.closest('[data-mm-practice-kp]');
     if (pracKp) {
-      filterState.kp = pracKp.dataset.mmPracticeKp;
+      filterState.kps = [pracKp.dataset.mmPracticeKp];
       filterState.chapter = 'ALL';
       currentPage = 1;
       focusIndex = 0;
@@ -4197,7 +4285,7 @@ function bindEvents() {
     const pracCh = e.target.closest('[data-mm-practice-chapter]');
     if (pracCh) {
       filterState.chapter = pracCh.dataset.mmPracticeChapter;
-      filterState.kp = 'ALL';
+      filterState.kps = [];
       currentPage = 1;
       focusIndex = 0;
       renderFilterSidebar();
@@ -4300,7 +4388,7 @@ function bindEvents() {
     }
     const row = e.target.closest('[data-open-kp]');
     if (row) {
-      filterState.kp = row.dataset.openKp;
+      filterState.kps = [row.dataset.openKp];
       filterState.chapter = 'ALL';
       currentPage = 1;
       focusIndex = 0;

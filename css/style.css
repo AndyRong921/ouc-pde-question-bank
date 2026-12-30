@@ -7382,6 +7382,149 @@ html[data-theme="green"] .pf-folder.has-active {
   border-color: #2e7d5a;
 }
 
+/* Removable Active Filter Pills (including individual # KP tags) */
+.active-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 6px 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #c7d2fe;
+  background: #eef2ff;
+  color: #3730a3;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.active-filter-chip:hover {
+  background: #e0e7ff;
+  border-color: #818cf8;
+}
+
+.active-filter-chip.tone-paper,
+.active-filter-chip.tone-type,
+.active-filter-chip.tone-chapter,
+.active-filter-chip.tone-status,
+.active-filter-chip.tone-search {
+  background: var(--navy-50);
+  border-color: #bfdbfe;
+  color: var(--navy-800);
+}
+
+.active-filter-chip.tone-paper:hover,
+.active-filter-chip.tone-type:hover,
+.active-filter-chip.tone-chapter:hover,
+.active-filter-chip.tone-status:hover,
+.active-filter-chip.tone-search:hover {
+  background: #dbeafe;
+  border-color: #60a5fa;
+}
+
+.active-filter-chip.tone-mode {
+  background: #e0f2fe;
+  border-color: #bae6fd;
+  color: #0369a1;
+}
+
+.active-filter-chip .afc-label {
+  max-width: 240px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.active-filter-chip .afc-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.1);
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 700;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.active-filter-chip:hover .afc-x {
+  background: #ef4444;
+  color: #ffffff;
+}
+
+.active-filter-clear-all {
+  padding: 3px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+
+.active-filter-clear-all:hover {
+  color: var(--rose-600);
+  background: var(--rose-100);
+}
+
+.badge-kp.active {
+  background: #3730a3;
+  color: #ffffff;
+  box-shadow: 0 0 0 1px #3730a3;
+}
+
+.badge-kp.active:hover {
+  background: #312e81;
+}
+
+html[data-theme="dark"] .active-filter-chip {
+  background: rgba(99, 102, 241, 0.2);
+  border-color: rgba(129, 140, 248, 0.45);
+  color: #c7d2fe;
+}
+
+html[data-theme="dark"] .active-filter-chip:hover {
+  background: rgba(99, 102, 241, 0.32);
+}
+
+html[data-theme="dark"] .active-filter-chip.tone-paper,
+html[data-theme="dark"] .active-filter-chip.tone-type,
+html[data-theme="dark"] .active-filter-chip.tone-chapter,
+html[data-theme="dark"] .active-filter-chip.tone-status,
+html[data-theme="dark"] .active-filter-chip.tone-search {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(96, 165, 250, 0.4);
+  color: #bfdbfe;
+}
+
+html[data-theme="dark"] .active-filter-chip .afc-x {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+html[data-theme="dark"] .badge-kp.active {
+  background: #4f46e5;
+  color: #ffffff;
+  box-shadow: 0 0 0 1px #818cf8;
+}
+
+html[data-theme="green"] .active-filter-chip {
+  background: #dff2e8;
+  border-color: #9dc8b0;
+  color: #14533b;
+}
+
+html[data-theme="green"] .badge-kp.active {
+  background: #14533b;
+  color: #ffffff;
+  box-shadow: 0 0 0 1px #14533b;
+}
+
 @media (max-width: 640px) {
   .sp-grid {
     grid-template-columns: 1fr;
