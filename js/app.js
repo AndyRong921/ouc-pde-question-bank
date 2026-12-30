@@ -11,20 +11,20 @@
  * - Dark Mode (preserving pure white A4 paper & blue answers), Cloud Sync, Campus Anonymous Top 20
  */
 
-import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261229o';
-import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261229o';
-import { makeDefaultHeader, store } from './store.js?v=20261229o';
-import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261229o';
-import { generateDirectExamPdfBlob, generatePersonalNotesPdfBlob } from './pdfExporter.js?v=20261229o';
-import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261229o';
-import { getCourseNotedQuestions, renderPersonalNotesView } from './personalNotes.js?v=20261229o';
-import { getMasteryRank, MASTERY_RANKS } from './masteryRanks.js?v=20261229o';
+import { generateXeLaTeX, stripChineseParenthetical, toChineseNumber } from './latexGenerator.js?v=20261230a';
+import { escapeHtml, renderMathHTML } from './mathRenderer.js?v=20261230a';
+import { makeDefaultHeader, store } from './store.js?v=20261230a';
+import { groupPaperSections, renderPaginatedExam, TYPE_ORDER } from './examPreview.js?v=20261230a';
+import { generateDirectExamPdfBlob, generatePersonalNotesPdfBlob } from './pdfExporter.js?v=20261230a';
+import { drawMindMapConnectors, renderKnowledgeMindMap } from './knowledgeMindMap.js?v=20261230a';
+import { getCourseNotedQuestions, renderPersonalNotesView } from './personalNotes.js?v=20261230a';
+import { getMasteryRank, MASTERY_RANKS } from './masteryRanks.js?v=20261230a';
 import {
   getUnreadReleaseStatus,
   markCourseReleasesSeen,
   renderScopedChangelogModalHTML
-} from './changelog.js?v=20261229o';
-import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261229o';
+} from './changelog.js?v=20261230a';
+import { PDE_NOTES_META, PDE_NOTES_PDF_CHAPTERS, PDE_NOTES_SECTIONS } from './pdeNotesSummary.js?v=20261230a';
 import {
   clearUnlockedCourseMemory,
   deleteSharedPaper,
@@ -44,14 +44,14 @@ import {
   toggleSharedPaperLike,
   unlockPasswordCourse,
   updateMyNickname
-} from './supabaseClient.js?v=20261229o';
+} from './supabaseClient.js?v=20261230a';
 import {
   initAuthUI,
   openPasswordResetModal,
   showAuthChecking,
   showAuthPortal,
   showMainAppShell
-} from './authUI.js?v=20261229o';
+} from './authUI.js?v=20261230a';
 
 const LOCAL_LATEX_URL = 'http://127.0.0.1:8765';
 const PAGE_SIZE = 15;
@@ -118,6 +118,7 @@ let focusIndex = 0;
 let currentPage = 1;
 let revealedIds = new Set();
 let openNoteIds = new Set();
+let expandedPaperFolders = new Set();
 let allExpandedOnPage = false;
 
 let filterState = {
@@ -602,6 +603,7 @@ async function activateCourse(courseMeta, { preloadedRecord = null, forceRefresh
   personalNotesState.deselectedIds.clear();
   revealedIds.clear();
   openNoteIds.clear();
+  expandedPaperFolders.clear();
   const activeNotesBundle = getActiveCourseNotesBundle();
   if (!activeNotesBundle && summarySubTab !== 'personal') {
     summarySubTab = 'personal';
@@ -698,6 +700,9 @@ function getFilteredQuestions() {
     if (filterState.mode !== 'ALL' && q.question_mode !== filterState.mode) return false;
     if (filterState.paper === 'RECENT_5') {
       if (q.year < 2020) return false;
+    } else if (filterState.paper.startsWith('YEAR:')) {
+      const targetYear = Number(filterState.paper.slice(5));
+      if (q.year !== targetYear) return false;
     } else if (filterState.paper === 'ONLY_EXAMS') {
       if (getPaperCategory(q) !== 'exam') return false;
     } else if (filterState.paper === 'ONLY_TESTS') {
@@ -1761,21 +1766,205 @@ function initSummaryEvents() {
   });
 }
 
-// ---- Sidebar Filters Rendering ----
-function formatPaperOptionLabel(p) {
+// ---- Sidebar Filters Rendering (Concise Titles & Collapsible Paper Folders) ----
+function getShortCollegeTag(college) {
+  const c = String(college || '');
+  if (c.includes('海德')) return '海德';
+  if (c.includes('数学')) return '数院';
+  return '';
+}
+
+function formatPaperShortTitle(p, { omitYear = false, showCollege = false } = {}) {
   if (ACTIVE_COURSE.course_id === 'pde') {
-    return `${p.year} 秋季 ${p.variant}卷${p.college ? ' · ' + p.college : ''} (${p.questions.length}题)`;
+    const col = getShortCollegeTag(p.college);
+    const vText = `${p.variant || 'A'}卷`;
+    const needCol = col && (showCollege || Number(p.year) >= 2022);
+    const tail = needCol ? `${vText} · ${col}` : vText;
+    return omitYear ? tail : `${p.year} ${tail}`;
   }
+
   const cat = getPaperCategory(p);
-  const tag = cat === 'tutorial' ? '[习题]' : (cat === 'assignment' ? '[作业]' : (cat === 'test' ? '[测试]' : '[期末]'));
-  return `${tag} ${p.paper_title || p.paper_id} (${p.questions.length}题)`;
+  const v = String(p.variant || '').trim();
+  const title = String(p.paper_title || '');
+  if (cat === 'assignment') {
+    return v || p.paper_id;
+  }
+  if (cat === 'tutorial') {
+    const m = v.match(/tutorial\s*(\d+)/i);
+    return m ? `${p.year} Tut ${m[1]}` : `${p.year} ${v || 'Tut'}`;
+  }
+  if (cat === 'test') {
+    const yr = /2024\s*\/\s*2025/.test(title) ? '24/25' : String(p.year || '');
+    return `${yr} ${v}`.trim();
+  }
+  // Exam / Practice
+  if (/practice/i.test(v)) return `${p.year} 模拟卷`;
+  const col = getShortCollegeTag(p.college || title);
+  const isSingleLetter = /^[A-Z]$/.test(v);
+  return `${p.year} 期末${isSingleLetter ? v : ''}${col ? ` · ${col}` : ''}`;
 }
 
 function formatPaperBadge(q) {
   if (ACTIVE_COURSE.course_id === 'pde') {
-    return `${q.year} 秋季 ${q.variant}卷`;
+    const col = getShortCollegeTag(q.college);
+    if (col && Number(q.year) >= 2022) {
+      return `${q.year} ${q.variant}卷·${col}`;
+    }
+    return `${q.year} 秋 ${q.variant}卷`;
   }
-  return q.paper_title ? q.paper_title.split('·')[0].trim() : `${q.year} ${q.semester || ''} ${q.variant}`;
+  return formatPaperShortTitle(q);
+}
+
+function formatActivePaperFilterLabel(paperVal) {
+  if (paperVal === 'RECENT_5') return '近5年真题';
+  if (paperVal.startsWith('YEAR:')) return `${paperVal.slice(5)}年全部`;
+  if (paperVal === 'ONLY_EXAMS') return '仅期末/模拟';
+  if (paperVal === 'ONLY_TESTS') return '仅阶段测试';
+  if (paperVal === 'ONLY_ASSIGNMENTS') return '仅 Assignment';
+  if (paperVal === 'ONLY_TUTORIALS') return '仅 Tutorial';
+  const found = ALL_PAPERS.find(p => p.paper_id === paperVal);
+  return found ? formatPaperShortTitle(found) : paperVal;
+}
+
+function renderPaperFolderTreeHTML() {
+  const activeVal = filterState.paper;
+
+  if (ACTIVE_COURSE.course_id === 'pde') {
+    // Group PDE papers cleanly by year (newest first)
+    const yearMap = new Map();
+    ALL_PAPERS.forEach(p => {
+      const yr = Number(p.year) || 0;
+      if (!yearMap.has(yr)) yearMap.set(yr, []);
+      yearMap.get(yr).push(p);
+    });
+    const years = Array.from(yearMap.keys()).sort((a, b) => b - a);
+    const recentYears = years.filter(y => y >= 2020);
+    const olderYears = years.filter(y => y < 2020);
+
+    const renderYearFolder = yr => {
+      const list = (yearMap.get(yr) || []).slice().sort((a, b) => {
+        const va = String(a.variant || '');
+        const vb = String(b.variant || '');
+        if (va !== vb) return va.localeCompare(vb);
+        return String(a.college || '').localeCompare(String(b.college || ''), 'zh');
+      });
+      const collegesInYear = new Set(list.map(p => getShortCollegeTag(p.college)).filter(Boolean));
+      const showCol = collegesInYear.size > 1 || yr >= 2022;
+      const folderKey = `year:${yr}`;
+      const isYearAll = activeVal === `YEAR:${yr}`;
+      const hasSelectedPaper = list.some(p => p.paper_id === activeVal);
+      const isOpen = expandedPaperFolders.has(folderKey) || hasSelectedPaper;
+
+      const subItemsHtml = isOpen
+        ? `<div class="pf-children">
+            ${list.map(p => `
+              <button type="button" class="pf-item ${activeVal === p.paper_id ? 'active' : ''}" data-paper-pick="${escapeHtml(p.paper_id)}">
+                <span class="pf-item-name">${escapeHtml(formatPaperShortTitle(p, { omitYear: true, showCollege: showCol }))}</span>
+                <span class="pf-item-cnt">${p.questions.length}题</span>
+              </button>
+            `).join('')}
+          </div>`
+        : '';
+
+      return `
+        <div class="pf-folder ${isOpen ? 'open' : ''} ${hasSelectedPaper || isYearAll ? 'has-active' : ''}">
+          <div class="pf-folder-row">
+            <button type="button" class="pf-folder-toggle" data-paper-folder="${escapeHtml(folderKey)}" aria-expanded="${isOpen ? 'true' : 'false'}">
+              <span class="pf-caret">${isOpen ? '▾' : '▸'}</span>
+              <span class="pf-folder-name">${yr}年</span>
+              <span class="pf-folder-cnt">${list.length}套</span>
+            </button>
+            <button type="button" class="pf-folder-all ${isYearAll ? 'active' : ''}" data-paper-pick="YEAR:${yr}" title="查看 ${yr} 年全部试卷">全部</button>
+          </div>
+          ${subItemsHtml}
+        </div>
+      `;
+    };
+
+    const olderCount = olderYears.reduce((sum, y) => sum + (yearMap.get(y)?.length || 0), 0);
+    const hasOlderSelected = olderYears.some(y =>
+      activeVal === `YEAR:${y}` || (yearMap.get(y) || []).some(p => p.paper_id === activeVal)
+    );
+    const olderOpen = expandedPaperFolders.has('older_years') || hasOlderSelected;
+    const olderHtml = olderYears.length
+      ? `
+        <div class="pf-folder pf-archive-folder ${olderOpen ? 'open' : ''}">
+          <div class="pf-folder-row">
+            <button type="button" class="pf-folder-toggle" data-paper-folder="older_years" aria-expanded="${olderOpen ? 'true' : 'false'}">
+              <span class="pf-caret">${olderOpen ? '▾' : '▸'}</span>
+              <span class="pf-folder-name">更早年份 (${olderYears[olderYears.length - 1]}–${olderYears[0]})</span>
+              <span class="pf-folder-cnt">${olderCount}套</span>
+            </button>
+          </div>
+          ${olderOpen ? `<div class="pf-nested-years">${olderYears.map(renderYearFolder).join('')}</div>` : ''}
+        </div>
+      `
+      : '';
+
+    return `
+      <div class="pf-quick-row">
+        <button type="button" class="pf-quick-btn ${activeVal === 'ALL' ? 'active' : ''}" data-paper-pick="ALL">全部 <span class="chip-cnt">${ALL_PAPERS.length}套</span></button>
+        <button type="button" class="pf-quick-btn ${activeVal === 'RECENT_5' ? 'active' : ''}" data-paper-pick="RECENT_5">近5年</button>
+      </div>
+      <div class="pf-folder-list">
+        ${recentYears.map(renderYearFolder).join('')}
+        ${olderHtml}
+      </div>
+    `;
+  }
+
+  // Non-PDE courses (e.g., Bayesian): group cleanly into collapsible category folders
+  const catDefs = [
+    { key: 'exam', label: '期末与模拟', filterCode: 'ONLY_EXAMS' },
+    { key: 'test', label: '阶段测试', filterCode: 'ONLY_TESTS' },
+    { key: 'assignment', label: 'Assignment', filterCode: 'ONLY_ASSIGNMENTS' },
+    { key: 'tutorial', label: 'Tutorial', filterCode: 'ONLY_TUTORIALS' }
+  ];
+
+  const foldersHtml = catDefs
+    .map(def => {
+      const list = ALL_PAPERS.filter(p => getPaperCategory(p) === def.key);
+      if (!list.length) return '';
+      const folderKey = `cat:${def.key}`;
+      const isCatAll = activeVal === def.filterCode;
+      const hasSelectedPaper = list.some(p => p.paper_id === activeVal);
+      const isOpen = expandedPaperFolders.has(folderKey) || hasSelectedPaper;
+
+      const subItemsHtml = isOpen
+        ? `<div class="pf-children">
+            ${list.map(p => `
+              <button type="button" class="pf-item ${activeVal === p.paper_id ? 'active' : ''}" data-paper-pick="${escapeHtml(p.paper_id)}">
+                <span class="pf-item-name">${escapeHtml(formatPaperShortTitle(p))}</span>
+                <span class="pf-item-cnt">${p.questions.length}题</span>
+              </button>
+            `).join('')}
+          </div>`
+        : '';
+
+      return `
+        <div class="pf-folder ${isOpen ? 'open' : ''} ${hasSelectedPaper || isCatAll ? 'has-active' : ''}">
+          <div class="pf-folder-row">
+            <button type="button" class="pf-folder-toggle" data-paper-folder="${escapeHtml(folderKey)}" aria-expanded="${isOpen ? 'true' : 'false'}">
+              <span class="pf-caret">${isOpen ? '▾' : '▸'}</span>
+              <span class="pf-folder-name">${escapeHtml(def.label)}</span>
+              <span class="pf-folder-cnt">${list.length}套</span>
+            </button>
+            <button type="button" class="pf-folder-all ${isCatAll ? 'active' : ''}" data-paper-pick="${escapeHtml(def.filterCode)}" title="仅看全部${escapeHtml(def.label)}">全部</button>
+          </div>
+          ${subItemsHtml}
+        </div>
+      `;
+    })
+    .join('');
+
+  return `
+    <div class="pf-quick-row">
+      <button type="button" class="pf-quick-btn ${activeVal === 'ALL' ? 'active' : ''}" data-paper-pick="ALL">全部试卷 <span class="chip-cnt">${ALL_PAPERS.length}套</span></button>
+    </div>
+    <div class="pf-folder-list">
+      ${foldersHtml}
+    </div>
+  `;
 }
 
 function renderFilterSidebar() {
@@ -1802,28 +1991,10 @@ function renderFilterSidebar() {
     }
   }
 
-  const paperSel = document.getElementById('filter-paper-select');
-  const prevVal = filterState.paper;
-  let quickOpts = '';
-  if (ACTIVE_COURSE.course_id === 'pde') {
-    quickOpts = `<option value="RECENT_5">近 5 年真题（2020–2024）</option>`;
-  } else {
-    const hasTests = ALL_PAPERS.some(p => getPaperCategory(p) === 'test');
-    const hasAssignments = ALL_PAPERS.some(p => getPaperCategory(p) === 'assignment');
-    const hasTutorials = ALL_PAPERS.some(p => getPaperCategory(p) === 'tutorial');
-    quickOpts = `<option value="ONLY_EXAMS">仅看历年期末 / 模拟真题</option>`
-      + (hasTests ? `<option value="ONLY_TESTS">仅看海德阶段测试（Test）</option>` : '')
-      + (hasAssignments ? `<option value="ONLY_ASSIGNMENTS">仅看 Assignment 作业</option>` : '')
-      + (hasTutorials ? `<option value="ONLY_TUTORIALS">仅看 Tutorial 习题课</option>` : '');
+  const paperTreeWrap = document.getElementById('filter-paper-tree');
+  if (paperTreeWrap) {
+    paperTreeWrap.innerHTML = renderPaperFolderTreeHTML();
   }
-
-  paperSel.innerHTML = `
-    <option value="ALL">全部试卷 / 作业 / 习题（共 ${ALL_PAPERS.length} 套）</option>
-    ${quickOpts}
-  ` + ALL_PAPERS.map(p =>
-    `<option value="${escapeHtml(p.paper_id)}">${escapeHtml(formatPaperOptionLabel(p))}</option>`
-  ).join('');
-  paperSel.value = prevVal;
 
   const treeWrap = document.getElementById('filter-kp-tree');
   treeWrap.innerHTML = CHAPTER_KP_TREE.map(ch => {
@@ -2075,12 +2246,9 @@ function renderPracticeView() {
   if (filterState.type !== 'ALL') pills.push(`题型：${filterState.type}`);
   if (filterState.mode === 'theory') pills.push('题类：理论题');
   else if (filterState.mode === 'code') pills.push('题类：代码题');
-  if (filterState.paper === 'RECENT_5') pills.push('近5年真题');
-  else if (filterState.paper === 'ONLY_EXAMS') pills.push('仅期末/模拟考');
-  else if (filterState.paper === 'ONLY_TESTS') pills.push('仅海德阶段测试');
-  else if (filterState.paper === 'ONLY_ASSIGNMENTS') pills.push('仅 Assignment 作业');
-  else if (filterState.paper === 'ONLY_TUTORIALS') pills.push('仅 Tutorial');
-  else if (filterState.paper !== 'ALL') pills.push(`试卷：${filterState.paper}`);
+  if (filterState.paper !== 'ALL') {
+    pills.push(`试卷：${formatActivePaperFilterLabel(filterState.paper)}`);
+  }
   if (filterState.chapter !== 'ALL') pills.push(`章节：${filterState.chapter}`);
   if (filterState.kp !== 'ALL') pills.push(`知识点：${filterState.kp}`);
   document.getElementById('active-filter-pills').innerHTML = pills
@@ -3608,11 +3776,24 @@ function bindEvents() {
     renderPracticeView();
   });
 
-  document.getElementById('filter-paper-select').addEventListener('change', e => {
-    filterState.paper = e.target.value;
-    currentPage = 1;
-    focusIndex = 0;
-    renderPracticeView();
+  document.getElementById('filter-paper-tree')?.addEventListener('click', e => {
+    const folderBtn = e.target.closest('[data-paper-folder]');
+    if (folderBtn) {
+      const key = folderBtn.dataset.paperFolder;
+      if (expandedPaperFolders.has(key)) expandedPaperFolders.delete(key);
+      else expandedPaperFolders.add(key);
+      renderFilterSidebar();
+      return;
+    }
+    const pickBtn = e.target.closest('[data-paper-pick]');
+    if (pickBtn) {
+      const val = pickBtn.dataset.paperPick || 'ALL';
+      filterState.paper = (val !== 'ALL' && filterState.paper === val) ? 'ALL' : val;
+      currentPage = 1;
+      focusIndex = 0;
+      renderFilterSidebar();
+      renderPracticeView();
+    }
   });
 
   document.getElementById('filter-status-select').addEventListener('change', e => {
@@ -3664,6 +3845,7 @@ function bindEvents() {
       search: '', type: 'ALL', mode: 'ALL', paper: 'ALL', status: 'ALL',
       chapter: 'ALL', kp: 'ALL', dedupe: false, shuffle: false
     };
+    expandedPaperFolders.clear();
     document.getElementById('filter-search').value = '';
     document.getElementById('filter-status-select').value = 'ALL';
     document.getElementById('toggle-dedupe').checked = false;

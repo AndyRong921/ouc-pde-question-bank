@@ -7157,6 +7157,231 @@ html[data-theme="dark"] .badge-mode-code {
   border-color: rgba(192, 132, 252, 0.4);
 }
 
+/* Collapsible Hierarchical Paper Folder Tree */
+.paper-folder-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pf-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pf-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-med);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.pf-quick-btn:hover {
+  border-color: var(--navy-800);
+  color: var(--navy-900);
+}
+
+.pf-quick-btn.active {
+  background: var(--navy-900);
+  border-color: var(--navy-900);
+  color: #ffffff;
+}
+
+.pf-quick-btn.active .chip-cnt {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.pf-folder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pf-folder {
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  transition: border-color 0.14s ease;
+}
+
+.pf-folder.has-active {
+  border-color: var(--navy-700);
+}
+
+.pf-folder-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 6px 3px 4px;
+}
+
+.pf-folder-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.pf-folder-toggle:hover {
+  background: var(--bg-surface);
+}
+
+.pf-caret {
+  width: 12px;
+  flex-shrink: 0;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.pf-folder-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pf-folder-cnt {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.pf-folder-all {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-med);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.pf-folder-all:hover {
+  border-color: var(--navy-800);
+  color: var(--navy-900);
+}
+
+.pf-folder-all.active {
+  background: var(--navy-900);
+  border-color: var(--navy-900);
+  color: #ffffff;
+}
+
+.pf-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px 6px 6px 18px;
+  border-top: 1px dashed var(--border-light);
+  background: var(--bg-surface);
+}
+
+.pf-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.2px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.pf-item:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.pf-item.active {
+  background: var(--navy-900);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.pf-item-name {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pf-item-cnt {
+  flex-shrink: 0;
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+.pf-nested-years {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 6px 6px 10px;
+  border-top: 1px dashed var(--border-light);
+  background: var(--bg-surface);
+}
+
+.pf-archive-folder > .pf-folder-row .pf-folder-name {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+html[data-theme="dark"] .pf-quick-btn.active,
+html[data-theme="dark"] .pf-folder-all.active,
+html[data-theme="dark"] .pf-item.active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+html[data-theme="dark"] .pf-folder.has-active {
+  border-color: #3b82f6;
+}
+
+html[data-theme="green"] .pf-quick-btn.active,
+html[data-theme="green"] .pf-folder-all.active,
+html[data-theme="green"] .pf-item.active {
+  background: #14533b;
+  border-color: #14533b;
+  color: #ffffff;
+}
+
+html[data-theme="green"] .pf-folder.has-active {
+  border-color: #2e7d5a;
+}
+
 @media (max-width: 640px) {
   .sp-grid {
     grid-template-columns: 1fr;

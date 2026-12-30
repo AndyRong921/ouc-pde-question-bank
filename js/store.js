@@ -8,8 +8,8 @@
  *   - Additional courses (e.g. 'bayes_test') store their builder state inside `courseStates[courseId]`
  */
 
-import { toChineseNumber } from './latexGenerator.js?v=20261229o';
-import { fetchCloudStudyState, saveCloudStudyState } from './supabaseClient.js?v=20261229o';
+import { toChineseNumber } from './latexGenerator.js?v=20261230a';
+import { fetchCloudStudyState, saveCloudStudyState } from './supabaseClient.js?v=20261230a';
 
 const STORAGE_PREFIX = 'ouc_pde_qbank_state_v2_';
 const LEGACY_STORAGE_KEY = 'ouc_pde_qbank_state_v1';
